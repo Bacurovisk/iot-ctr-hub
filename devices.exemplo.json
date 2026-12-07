@@ -1,0 +1,4 @@
+[
+  { "name": "Lâmpada Sala", "id": "eb1234567890abcdefgh12", "key": "0123456789abcdef", "ip": "192.168.0.50", "version": "3.3" },
+  { "name": "Tomada Quarto", "id": "eb0987654321zyxwvuts98", "key": "fedcba9876543210" }
+]

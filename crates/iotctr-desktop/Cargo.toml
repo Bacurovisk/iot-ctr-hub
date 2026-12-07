@@ -1,0 +1,23 @@
+[package]
+name = "iotctr-desktop"
+description = "App Windows para controlar dispositivos Tuya pela rede local"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.92"
+license.workspace = true
+
+[[bin]]
+name = "iotctr-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+iotctr-core = { path = "../iotctr-core" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+log.workspace = true

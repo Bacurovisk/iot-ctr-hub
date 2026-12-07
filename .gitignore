@@ -1,0 +1,8 @@
+target/
+devices.json
+tuya-raw.json
+snapshot.json
+tinytuya.json
+crates/iotctr-desktop/gen/
+routines.json
+conta-smartlife.json

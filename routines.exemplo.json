@@ -1,0 +1,23 @@
+{
+  "location": { "lat": -23.55, "lon": -46.63 },
+  "routines": [
+    {
+      "id": "noite",
+      "name": "Desligar à noite",
+      "trigger": { "type": "time", "at": "23:00" },
+      "actions": [{ "device": "Chave ON/OFF", "do": "off" }]
+    },
+    {
+      "id": "por-do-sol",
+      "name": "Acender no pôr do sol",
+      "trigger": { "type": "sun", "event": "sunset", "offset_min": -15, "days": ["seg", "ter", "qua", "qui", "sex"] },
+      "actions": [{ "device": "Chave ON/OFF", "do": "on" }]
+    },
+    {
+      "id": "auto-off",
+      "name": "Desligar sozinho",
+      "enabled": false,
+      "trigger": { "type": "on_for", "device": "Chave ON/OFF", "minutes": 30 }
+    }
+  ]
+}

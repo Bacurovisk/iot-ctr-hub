@@ -1,0 +1,40 @@
+name: Release
+
+# Gera o instalador do Windows e cria um rascunho de release no GitHub.
+# Uso: atualize a versão, depois `git tag v0.6.0` e `git push origin v0.6.0`.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Instalador Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Testes
+        run: cargo test -p iotctr-core
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: crates/iotctr-desktop
+          tauriScript: npx --yes @tauri-apps/cli@^2
+          tagName: ${{ github.ref_name }}
+          releaseName: IoT Ctr Hub ${{ github.ref_name }}
+          releaseBody: |
+            Instalador para Windows 10/11: baixe o arquivo `IoT.Ctr.Hub_..._x64-setup.exe` abaixo.
+            O instalador não é assinado; se o SmartScreen avisar, clique em "Mais informações" > "Executar assim mesmo".
+          releaseDraft: true
+          prerelease: false

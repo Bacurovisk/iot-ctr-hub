@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IoT Ctr Hub</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <nav role="tablist">
+      <button role="tab" id="tab-devices" aria-selected="true" aria-controls="view-devices">Dispositivos</button>
+      <button role="tab" id="tab-routines" aria-selected="false" aria-controls="view-routines">Rotinas</button>
+    </nav>
+    <div class="header-actions">
+      <button id="open-import" title="Conta do Smart Life / Tuya Smart">Conta</button>
+      <button id="reload" class="icon" title="Atualizar tudo" aria-label="Atualizar tudo">⟳</button>
+    </div>
+  </header>
+
+  <section id="sync-banner" class="panel note" hidden>
+    <p id="sync-text"></p>
+    <button id="sync-restart" class="primary">Reiniciar o app</button>
+    <button id="sync-later">Depois</button>
+  </section>
+
+  <section id="error" class="panel" hidden>
+    <p id="error-text"></p>
+    <p class="hint">Entre com a conta do Smart Life ou Tuya Smart pelo botão abaixo (QR code), ou coloque um devices.json gerado pelo tinytuya nessa pasta.</p>
+    <button id="import-from-error" class="primary">Entrar na conta</button>
+    <button id="open-folder">Abrir pasta</button>
+  </section>
+
+  <!-- Dispositivos -->
+  <div id="view-devices" role="tabpanel" aria-labelledby="tab-devices">
+    <main id="list" aria-live="polite"></main>
+    <p id="empty" class="hint center" hidden>Nenhum dispositivo no devices.json.</p>
+  </div>
+
+  <!-- Rotinas -->
+  <div id="view-routines" role="tabpanel" aria-labelledby="tab-routines" hidden>
+    <div class="toolbar">
+      <button id="new-routine" class="primary">+ Nova rotina</button>
+    </div>
+    <main id="routines"></main>
+    <p id="routines-empty" class="hint center" hidden>Nenhuma rotina ainda. Crie uma para ligar ou desligar aparelhos sozinho.</p>
+    <details class="card location">
+      <summary>Localização (para nascer e pôr do sol)</summary>
+      <div class="loc-row">
+        <label>Latitude <input id="lat" type="number" step="0.0001" min="-90" max="90" placeholder="-3.7319"></label>
+        <label>Longitude <input id="lon" type="number" step="0.0001" min="-180" max="180" placeholder="-38.5267"></label>
+        <button id="save-loc">Salvar</button>
+      </div>
+      <p class="hint">Dica: no Google Maps, clique com o botão direito na sua casa e copie os números.</p>
+    </details>
+  </div>
+
+  <footer id="footer"></footer>
+
+  <template id="card">
+    <article class="card">
+      <div class="row">
+        <div class="info">
+          <h2 class="name"></h2>
+          <p class="meta"><span class="dot"></span><span class="state"></span><span class="product"></span></p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" role="switch">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <details>
+        <summary>Detalhes</summary>
+        <table class="dps"></table>
+      </details>
+    </article>
+  </template>
+
+  <template id="routine-card">
+    <article class="card routine">
+      <div class="row">
+        <div class="info">
+          <h2 class="name"></h2>
+          <p class="desc"></p>
+          <p class="meta next"></p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" role="switch">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="actions">
+        <button class="run">Executar agora</button>
+        <button class="edit">Editar</button>
+        <button class="delete danger">Excluir</button>
+      </div>
+    </article>
+  </template>
+
+  <dialog id="editor">
+    <form method="dialog" id="routine-form">
+      <h2 id="editor-title">Nova rotina</h2>
+      <label>Nome <input name="name" required maxlength="60" placeholder="Desligar à noite"></label>
+
+      <label>Quando
+        <select name="type">
+          <option value="time">Num horário</option>
+          <option value="sun">No nascer ou pôr do sol</option>
+          <option value="on_for">Quando ficar ligado por um tempo</option>
+        </select>
+      </label>
+
+      <div data-for="time">
+        <label>Horário <input name="at" type="time" value="23:00"></label>
+      </div>
+      <div data-for="sun" class="grid2">
+        <label>Evento
+          <select name="event">
+            <option value="sunset">Pôr do sol</option>
+            <option value="sunrise">Nascer do sol</option>
+          </select>
+        </label>
+        <label>Minutos (negativo = antes) <input name="offset" type="number" value="0" step="5"></label>
+      </div>
+      <div data-for="on_for" class="grid2">
+        <label>Aparelho <select name="watch-device" class="device-select"></select></label>
+        <label>Minutos ligado <input name="minutes" type="number" min="1" value="30"></label>
+        <p class="hint span2">Depois desse tempo, o aparelho é desligado.</p>
+      </div>
+
+      <fieldset data-for="time sun" class="days">
+        <legend>Dias (nenhum marcado = todos)</legend>
+      </fieldset>
+
+      <fieldset data-for="time sun">
+        <legend>O que fazer</legend>
+        <div id="action-rows"></div>
+        <button type="button" id="add-action">+ Outro aparelho</button>
+      </fieldset>
+
+      <p id="form-error" class="error-text" role="alert"></p>
+      <div class="dialog-buttons">
+        <button type="button" id="cancel">Cancelar</button>
+        <button type="submit" class="primary" id="save-routine">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="importer">
+    <h2 id="importer-title">Conta</h2>
+    <p class="hint gate-only">Entre com a conta do <b>Smart Life</b> ou do <b>Tuya Smart</b> para ver
+      e controlar os seus aparelhos. Depois do login, tudo funciona pela rede local.</p>
+    <div class="seg" role="group" aria-label="Como entrar">
+      <button type="button" id="mode-qr-btn" aria-pressed="true">Entrar com QR code</button>
+      <button type="button" id="mode-dev-btn" aria-pressed="false">Conta de desenvolvedor</button>
+    </div>
+
+    <!-- Login por QR (Smart Life / Tuya Smart) -->
+    <section id="mode-qr">
+      <form id="qr-code-form" class="stack">
+        <p class="hint">Use a conta do <b>Smart Life</b> ou do <b>Tuya Smart</b>. Pegue o código no app do
+          celular: <b>Eu</b> &gt; <b>Configurações</b> (engrenagem) &gt; <b>Conta e segurança</b> &gt;
+          <b>Código de usuário</b>.</p>
+        <label>Código de usuário <input name="user_code" required autocomplete="off" spellcheck="false"></label>
+        <div class="dialog-buttons">
+          <button type="submit" class="primary" id="qr-generate">Gerar QR code</button>
+        </div>
+      </form>
+      <div id="qr-scan" class="stack" hidden>
+        <div id="qr-image" class="qr" aria-label="QR code para escanear com o app"></div>
+        <p class="hint center">No app, toque em <b>+</b> ou no ícone de leitura no canto superior direito da
+          tela inicial, escaneie o código e confirme o login.</p>
+        <p class="hint center" id="qr-status" aria-live="polite">Aguardando a confirmação no celular...</p>
+        <div class="dialog-buttons">
+          <button type="button" id="qr-back">Voltar</button>
+        </div>
+      </div>
+      <div id="qr-account" class="stack" hidden>
+        <p>Conectado como <b id="acc-name"></b>.</p>
+        <p class="hint" id="acc-sync"></p>
+        <p class="hint">A lista é conferida sozinha a cada 10 minutos: aparelhos adicionados, renomeados ou
+          removidos no celular aparecem aqui. Aparelhos novos são pareados pelo app do celular.
+          O controle continua pela rede local.</p>
+        <div class="dialog-buttons">
+          <button type="button" id="acc-logout" class="danger">Sair da conta</button>
+          <button type="button" class="primary" id="acc-sync-now">Sincronizar agora</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Conta de desenvolvedor (alternativa) -->
+    <section id="mode-dev" hidden>
+      <form id="import-form" class="stack">
+        <p class="hint">Alternativa ao QR: busca os aparelhos das contas <b>Smart Life</b> e <b>Tuya Smart</b>
+          vinculadas ao seu projeto em <code>platform.tuya.com</code> (Devices &gt; Link App Account).</p>
+        <label>Data center
+          <select name="region" id="region"></select>
+        </label>
+        <label>Access ID / Client ID <input name="client_id" required autocomplete="off" spellcheck="false"></label>
+        <label>Access Secret / Client Secret <input name="secret" type="password" required autocomplete="off"></label>
+        <p class="hint">O Access Secret não é salvo. Os dois ficam na aba Overview do projeto.</p>
+        <div class="dialog-buttons">
+          <button type="submit" class="primary" id="import-go">Buscar aparelhos</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="import-result" hidden></div>
+    <p id="import-error" class="error-text" role="alert"></p>
+    <div class="dialog-buttons">
+      <button type="button" id="import-cancel">Fechar</button>
+      <button type="button" class="primary" id="import-restart" hidden>Reiniciar o app</button>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+  <script src="import.js"></script>
+  <script src="routines.js"></script>
+</body>
+</html>
