@@ -110,3 +110,9 @@ body.gate .gate-only { display: block; }
 body.gate > :not(dialog):not(script):not(template) { display: none !important; }
 body.gate #importer { position: static; margin: 28px auto; width: min(440px, 94vw); }
 body.gate #import-cancel { display: none; }
+
+/* Versão e atualizações */
+.about { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 10px; }
+.about button { font-size: 12px; padding: 3px 10px; }
+label.inline { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+body.gate .gate-hide { display: none; }

@@ -1,6 +1,7 @@
 name: Release
 
-# Gera o instalador do Windows e cria um rascunho de release no GitHub.
+# Gera o instalador do Windows (assinado para o atualizador), o latest.json que o app consulta
+# e cria um rascunho de release no GitHub. O app só enxerga a versão depois de publicada.
 # Uso: atualize a versão, depois `git tag v0.6.0` e `git push origin v0.6.0`.
 on:
   push:
@@ -28,6 +29,9 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Chave que assina as atualizações (ver README, "Atualizações automáticas").
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: crates/iotctr-desktop
           tauriScript: npx --yes @tauri-apps/cli@^2

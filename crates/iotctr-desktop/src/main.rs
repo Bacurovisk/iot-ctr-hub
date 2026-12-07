@@ -312,6 +312,121 @@ fn spawn_account_sync(app: AppHandle) {
     });
 }
 
+// ---- Atualizações (GitHub Releases, assinadas) ----
+
+#[derive(Serialize, serde::Deserialize)]
+struct AppSettings {
+    /// Procurar versão nova ao abrir o app.
+    #[serde(default = "yes")]
+    auto_update: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        AppSettings { auto_update: true }
+    }
+}
+
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("settings.json"))
+}
+
+fn load_settings(app: &AppHandle) -> AppSettings {
+    settings_path(app)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+struct AboutInfo {
+    version: String,
+    auto_update: bool,
+}
+
+#[tauri::command]
+fn get_about(app: AppHandle) -> AboutInfo {
+    AboutInfo {
+        version: app.package_info().version.to_string(),
+        auto_update: load_settings(&app).auto_update,
+    }
+}
+
+#[tauri::command]
+fn set_auto_update(app: AppHandle, on: bool) -> Result<(), String> {
+    let p = settings_path(&app).ok_or("pasta de configuração indisponível")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let s = AppSettings { auto_update: on };
+    std::fs::write(p, serde_json::to_string_pretty(&s).unwrap_or_default())
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Clone)]
+struct UpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
+/// Procura uma versão nova na página de Releases do GitHub.
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| format!("não consegui procurar atualizações: {e}"))?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version,
+        notes: u.body,
+    }))
+}
+
+/// Baixa a versão nova, confere a assinatura e roda o instalador (o app fecha e volta sozinho).
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| format!("não consegui procurar atualizações: {e}"))?
+        .ok_or("você já está na versão mais nova")?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("a atualização falhou: {e}"))?;
+    app.restart();
+}
+
+/// Ao abrir: procura versão nova (se a opção estiver ligada) e avisa a interface.
+fn spawn_update_check(app: AppHandle) {
+    if !load_settings(&app).auto_update || cfg!(debug_assertions) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        match update_check(app.clone()).await {
+            Ok(Some(info)) => {
+                let _ = app.emit("update-available", info);
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("{e}"),
+        }
+    });
+}
+
 #[tauri::command]
 fn restart_app(app: AppHandle) {
     app.restart();
@@ -584,6 +699,7 @@ fn build_tray(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<TrayIcon
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_overview,
             set_power,
@@ -600,6 +716,10 @@ fn main() {
             qr_poll,
             account_sync,
             account_logout,
+            get_about,
+            set_auto_update,
+            update_check,
+            update_install,
             restart_app
         ])
         .setup(|app| {
@@ -687,6 +807,7 @@ fn main() {
                 sync_lock: tokio::sync::Mutex::new(()),
             });
             spawn_account_sync(handle.clone());
+            spawn_update_check(handle.clone());
             Ok(())
         })
         .on_window_event(|window, ev| {

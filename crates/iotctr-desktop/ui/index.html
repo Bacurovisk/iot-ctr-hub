@@ -18,6 +18,12 @@
     </div>
   </header>
 
+  <section id="update-banner" class="panel note" hidden>
+    <p id="update-text"></p>
+    <button id="update-now" class="primary">Atualizar agora</button>
+    <button id="update-later">Depois</button>
+  </section>
+
   <section id="sync-banner" class="panel note" hidden>
     <p id="sync-text"></p>
     <button id="sync-restart" class="primary">Reiniciar o app</button>
@@ -207,6 +213,11 @@
 
     <div id="import-result" hidden></div>
     <p id="import-error" class="error-text" role="alert"></p>
+    <div class="about gate-hide">
+      <span id="about-version"></span>
+      <label class="inline"><input type="checkbox" id="auto-update"> Procurar atualizações ao abrir</label>
+      <button type="button" id="check-update">Procurar agora</button>
+    </div>
     <div class="dialog-buttons">
       <button type="button" id="import-cancel">Fechar</button>
       <button type="button" class="primary" id="import-restart" hidden>Reiniciar o app</button>
@@ -216,5 +227,6 @@
   <script src="app.js"></script>
   <script src="import.js"></script>
   <script src="routines.js"></script>
+  <script src="updates.js"></script>
 </body>
 </html>

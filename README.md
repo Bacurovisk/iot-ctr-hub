@@ -138,7 +138,30 @@ cd crates\iotctr-desktop
 cargo tauri build
 ```
 
-O instalador fica em `target\release\bundle\nsis\`.
+O instalador fica em `target\release\bundle\nsis\`. Como o app tem atualização
+automática, o build do instalador precisa da chave de assinatura nas variáveis
+`TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (veja abaixo).
+
+### Atualizações automáticas
+
+O app procura versão nova no GitHub Releases ao abrir (dá para desligar em **Conta**) e,
+se houver, mostra **Atualizar agora**: baixa o instalador, confere a assinatura e reinstala
+mantendo login, aparelhos e rotinas. Usa o
+[updater oficial do Tauri](https://v2.tauri.app/plugin/updater/).
+
+Configuração (uma vez só, no PC de quem publica):
+
+1. Gere o par de chaves:
+   ```
+   npx @tauri-apps/cli signer generate -w "$env:USERPROFILE\.tauri\iot-ctr-hub.key"
+   ```
+   Escolha uma senha. Guarde o arquivo `.key` e a senha num lugar seguro: **sem eles, quem já
+   instalou não recebe mais atualizações** e precisa baixar a próxima versão à mão.
+2. Copie o conteúdo de `iot-ctr-hub.key.pub` para `plugins.updater.pubkey` em
+   `crates/iotctr-desktop/tauri.conf.json` (no lugar de `COLE_AQUI_A_CHAVE_PUBLICA`) e faça commit.
+3. No GitHub: **Settings > Secrets and variables > Actions > New repository secret**:
+   `TAURI_SIGNING_PRIVATE_KEY` com o conteúdo do arquivo `.key`, e
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` com a senha.
 
 ### Publicar uma versão
 
