@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn merge_keeps_lan_info_and_reports() {
         let mut a = dev("a", "Chave", "old0000000000000");
-        a.ip = Some("192.168.2.66".into());
+        a.ip = Some("192.168.0.10".into());
         a.version = Some("3.4".into());
         let local_only = dev("z", "Manual", "zzzzzzzzzzzzzzzz");
         let (out, rep) = merge(
@@ -557,7 +557,7 @@ mod tests {
         let a = out.iter().find(|d| d.id == "a").unwrap();
         assert_eq!(a.key, "new0000000000000");
         assert_eq!(a.name, "Chave Sala");
-        assert_eq!(a.ip.as_deref(), Some("192.168.2.66"));
+        assert_eq!(a.ip.as_deref(), Some("192.168.0.10"));
         assert_eq!(a.version.as_deref(), Some("3.4"));
         assert_eq!(rep.added, ["Lâmpada"]);
         assert_eq!(rep.key_changed, ["Chave Sala"]);

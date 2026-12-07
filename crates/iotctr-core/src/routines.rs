@@ -545,15 +545,15 @@ mod tests {
         Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap()
     }
 
-    const FORTALEZA: Location = Location {
-        lat: -3.73,
-        lon: -38.52,
+    const SAO_PAULO: Location = Location {
+        lat: -23.55,
+        lon: -46.63,
     };
 
     #[test]
     fn parses_and_roundtrips() {
         let txt = r#"{
-          "location": {"lat": -3.73, "lon": -38.52},
+          "location": {"lat": -23.55, "lon": -46.63},
           "routines": [
             {"id": "a", "name": "Desligar à noite", "trigger": {"type": "time", "at": "23:00"},
              "actions": [{"device": "chave", "do": "off"}]},
@@ -644,18 +644,18 @@ mod tests {
     }
 
     #[test]
-    fn sunset_in_fortaleza_is_plausible() {
+    fn sunset_in_sao_paulo_is_plausible() {
         let t = Trigger::Sun {
             event: SunEvent::Sunset,
             offset_min: 0,
             days: vec![],
         };
-        let n = next_fire(&t, at(2026, 12, 7, 0, 0), Some(FORTALEZA)).unwrap();
-        // Perto do equador o sol se põe por volta das 17:30 (horário local -03:00).
+        let n = next_fire(&t, at(2026, 12, 7, 0, 0), Some(SAO_PAULO)).unwrap();
+        // Em dezembro o sol se põe por volta das 18:50 em São Paulo (horário -03:00).
         let utc = n.with_timezone(&chrono::Utc);
         let local_m3 = utc - chrono::Duration::hours(3);
         assert!(
-            (17..=18).contains(&local_m3.time().hour()),
+            (18..=19).contains(&local_m3.time().hour()),
             "pôr do sol estranho: {local_m3}"
         );
         let before = Trigger::Sun {
@@ -664,7 +664,7 @@ mod tests {
             days: vec![],
         };
         assert_eq!(
-            next_fire(&before, at(2026, 12, 7, 0, 0), Some(FORTALEZA)).unwrap(),
+            next_fire(&before, at(2026, 12, 7, 0, 0), Some(SAO_PAULO)).unwrap(),
             n - chrono::Duration::minutes(30)
         );
         assert!(next_fire(&t, at(2026, 12, 7, 0, 0), None).is_none());

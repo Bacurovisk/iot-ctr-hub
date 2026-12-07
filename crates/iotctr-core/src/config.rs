@@ -143,7 +143,7 @@ mod tests {
 
     const SAMPLE: &str = r#"[
       {"name": "Chave ON/OFF", "id": "eb11aaaaaaaaaaaaaaaaaa", "key": "0123456789abcdef",
-       "mac": "e4:ae:e4:00:00:00", "category": "kg", "ip": "192.168.2.66", "version": "3.4",
+       "mac": "e4:ae:e4:00:00:00", "category": "kg", "ip": "192.168.0.10", "version": "3.4",
        "mapping": {
          "1": {"code": "switch_1", "type": "Boolean", "values": {}},
          "7": {"code": "countdown_1", "type": "Integer", "values": {"min": 0, "max": 86400}}
@@ -157,7 +157,7 @@ mod tests {
     fn parses_tinytuya_file() {
         let d = DeviceConfig::parse(SAMPLE).unwrap();
         assert_eq!(d.len(), 3);
-        assert_eq!(d[0].address(), Some("192.168.2.66"));
+        assert_eq!(d[0].address(), Some("192.168.0.10"));
         assert_eq!(d[0].protocol_version(), Some(Version::V3_4));
         assert_eq!(d[1].address(), None);
         assert_eq!(d[1].protocol_version(), Some(Version::V3_3));
