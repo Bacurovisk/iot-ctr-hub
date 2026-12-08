@@ -33,7 +33,6 @@ const dpByCode = (dev, code) => dev.dps.find((d) => d.code === code);
 
 // ---- Controles por tipo de aparelho ----
 
-const FEED_STATE = { standby: "pronto", feeding: "servindo...", done: "serviu", fault: "com falha" };
 
 /** Alimentador de pet (categoria cwwsq): servir porções, porção rápida, luz... */
 function feederControls(dev, box) {
@@ -176,15 +175,166 @@ function remoteBox(dev, r) {
   return d;
 }
 
-/** Texto curto de status para o tipo (vai no lugar de "online"). */
-function statusText(dev) {
-  const st = dpByCode(dev, "feed_state");
-  const rep = dpByCode(dev, "feed_report");
+// ---- Informação curta ao lado do status ----
+
+const num = (v, digits = 1) =>
+  v.toLocaleString("pt-BR", { maximumFractionDigits: digits, useGrouping: false });
+
+/** Valor real de um DP numérico (a Tuya manda inteiro + "scale": 2205 com scale 1 = 220,5). */
+function scaled(d) {
+  if (!d || !Number.isFinite(d.value)) return null;
+  const scale = Number.isFinite(d.values?.scale) ? d.values.scale : 0;
+  return d.value / 10 ** scale;
+}
+
+/** Tomadas com medição: corrente, potência e tensão. */
+function plugMetrics(dev) {
+  const parts = [];
+  for (const [code, unit, digits] of [["cur_current", "mA", 0], ["cur_power", "W", 1], ["cur_voltage", "V", 1]]) {
+    const v = scaled(dpByCode(dev, code));
+    if (v !== null) parts.push(`${num(v, digits)} ${unit}`);
+  }
+  return parts.join(" · ");
+}
+
+const DAY = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const hhmm = (d) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+function whenText(d) {
+  const today = new Date();
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(today).setHours(0, 0, 0, 0)) / 864e5);
+  if (days === 0) return hhmm(d); // hoje: só a hora, para caber numa linha
+  const day = days === 1 ? "amanhã" : days === -1 ? "ontem" : DAY[d.getDay()];
+  return `${day} ${hhmm(d)}`;
+}
+
+const bcd = (b) => (b >> 4) * 10 + (b & 0x0f);
+const isBcd = (b) => (b >> 4) < 10 && (b & 0x0f) < 10;
+
+/**
+ * Refeições da programação. Dois formatos conhecidos:
+ * - hex com 4 bytes por refeição (ex.: F28-W): dias, hora e minuto em BCD, porções/ativa;
+ * - base64 com 5 bytes (padrão Tuya): dias, hora, minuto, porções, ativa.
+ */
+function planMeals(txt) {
+  if (typeof txt !== "string" || !txt) return [];
+  if (/^[0-9a-f]+$/i.test(txt) && txt.length % 8 === 0) {
+    const b = Uint8Array.from(txt.match(/../g), (h) => parseInt(h, 16));
+    const meals = [];
+    for (let i = 0; i + 4 <= b.length; i += 4) {
+      if (!isBcd(b[i + 1]) || !isBcd(b[i + 2])) return [];
+      meals.push({ days: b[i], h: bcd(b[i + 1]), m: bcd(b[i + 2]), on: b[i + 3] !== 0 });
+    }
+    return meals;
+  }
+  let b;
+  try {
+    b = Uint8Array.from(atob(txt), (c) => c.charCodeAt(0));
+  } catch (_) {
+    return [];
+  }
+  const meals = [];
+  for (let i = 0; i + 5 <= b.length; i += 5) {
+    meals.push({ days: b[i], h: b[i + 1], m: b[i + 2], on: b[i + 4] !== 0 });
+  }
+  return meals;
+}
+
+/** Próxima refeição programada. */
+function nextMeal(planTxt) {
+  const now = new Date();
+  let best = null;
+  for (const { days, h, m, on } of planMeals(planTxt)) {
+    if (!on || h > 23 || m > 59) continue;
+    for (let add = 0; add < 8; add++) {
+      const t = new Date(now);
+      t.setDate(now.getDate() + add);
+      t.setHours(h, m, 0, 0);
+      const bit = (t.getDay() + 6) % 7; // bit 0 = segunda
+      if (t > now && (days === 0 || days === 0x7f || days & (1 << bit))) {
+        if (!best || t < best) best = t;
+        break;
+      }
+    }
+  }
+  return best;
+}
+
+/** Programação que o aparelho manda pela rede local (código meal_plan ou DP em hex). */
+function localPlan(dev) {
+  const named = dpByCode(dev, "meal_plan")?.value;
+  if (typeof named === "string" && planMeals(named).length) return named;
+  return dev.dps.find((d) => typeof d.value === "string" && /^[0-9a-f]+$/i.test(d.value) && planMeals(d.value).length)?.value;
+}
+
+/**
+ * Horário do registro do alimentador. O firmware (modelo "CN") grava a hora local
+ * do relógio como se fosse horário da China (UTC+8): 11:17 aqui vira 03:17 UTC.
+ * Então lemos o relógio em UTC+8 e montamos essa mesma hora no fuso do PC.
+ * Se isso der um horário no futuro, usa o valor como horário real.
+ */
+function feederTime(sec) {
+  const cn = new Date((sec + 8 * 3600) * 1000);
+  const wall = new Date(cn.getUTCFullYear(), cn.getUTCMonth(), cn.getUTCDate(), cn.getUTCHours(), cn.getUTCMinutes(), cn.getUTCSeconds());
+  return wall.getTime() <= Date.now() + 60 * 1000 ? wall.getTime() : sec * 1000;
+}
+
+/** Última refeição que o aparelho manda pela rede local: {"value":1,"time":1796699837,...}. */
+function localLastMeal(dev) {
+  for (const d of dev.dps) {
+    if (typeof d.value !== "string" || !d.value.startsWith("{")) continue;
+    try {
+      const j = JSON.parse(d.value);
+      if (Number.isFinite(j.time) && j.time > 1e9) return { ms: feederTime(j.time), n: j.value };
+    } catch (_) {}
+  }
+  return null;
+}
+
+// Histórico e programação vêm da nuvem (conta de desenvolvedor): o aparelho não
+// guarda o horário da última refeição e não manda a programação pela rede local.
+const feederCache = new Map(); // id -> { at, info, error, loading }
+async function refreshFeeder(dev, force = false) {
+  const c = feederCache.get(dev.id);
+  if (c && (c.loading || (!force && Date.now() - c.at < 5 * 60 * 1000))) return;
+  feederCache.set(dev.id, { ...c, loading: true });
+  let entry;
+  try {
+    entry = { at: Date.now(), info: await invoke("feeder_info", { id: dev.id }) };
+  } catch (e) {
+    entry = { at: Date.now(), error: String(e) };
+  }
+  feederCache.set(dev.id, entry);
+  const latest = window.hub.devices.find((d) => d.id === dev.id);
+  if (latest) render(latest);
+}
+
+// Quando termina de servir, busca o histórico de novo (a nuvem leva alguns segundos).
+const lastFeedState = new Map();
+function watchFeeding(dev) {
+  const st = dpByCode(dev, "feed_state")?.value ?? null;
+  const prev = lastFeedState.get(dev.id) ?? null;
+  if (st !== null) lastFeedState.set(dev.id, st);
+  if (prev !== null && st !== prev && st !== "feeding") setTimeout(() => refreshFeeder(dev, true), 8000);
+}
+
+function feederStatus(dev) {
+  if (!dpByCode(dev, "manual_feed") && !dpByCode(dev, "feed_state") && dev.category !== "cwwsq") return "";
   const bits = [];
-  if (st && FEED_STATE[st.value]) bits.push(FEED_STATE[st.value]);
-  if (rep && Number.isFinite(rep.value) && rep.value > 0) bits.push(`última: ${rep.value} porç.`);
   const bat = dpByCode(dev, "battery_percentage");
   if (bat && Number.isFinite(bat.value)) bits.push(`bateria ${bat.value}%`);
+  // Rede local primeiro; a nuvem só se o aparelho não mandar esses dados.
+  let last = localLastMeal(dev);
+  let plan = localPlan(dev);
+  if (!last || !plan) {
+    watchFeeding(dev);
+    refreshFeeder(dev);
+    const info = feederCache.get(dev.id)?.info;
+    if (!last && info?.last_ms) last = { ms: info.last_ms, n: info.last_portions };
+    if (!plan) plan = info?.meal_plan;
+  }
+  if (last) bits.push(`última ${whenText(new Date(last.ms))}`);
+  const next = nextMeal(plan);
+  if (next) bits.push(`próxima ${whenText(next)}`);
   return bits.join(" · ");
 }
 
@@ -218,7 +368,9 @@ function render(dev) {
   card.classList.toggle("online", dev.connected);
   card.classList.toggle("offline", !dev.connected);
   card.querySelector(".name").textContent = dev.name;
-  card.querySelector(".product").textContent = dev.product || "";
+  card.classList.toggle("off", dev.switchable && dev.on !== true);
+  // O alimentador mostra o histórico da nuvem mesmo sem conexão local.
+  card.querySelector(".extra").textContent = dev.connected ? plugMetrics(dev) || feederStatus(dev) : feederStatus(dev);
 
   const sw = card.querySelector(".switch");
   sw.hidden = !dev.switchable;
@@ -226,10 +378,9 @@ function render(dev) {
   input.setAttribute("aria-label", `Liga/desliga ${dev.name}`);
   if (!card.classList.contains("busy")) input.checked = dev.on === true;
   input.disabled = !dev.connected;
-  const extra = statusText(dev);
   card.querySelector(".state").textContent = !dev.connected
     ? "offline"
-    : dev.on === true ? "ligado" : dev.on === false ? "desligado" : extra || "online";
+    : dev.on === true ? "ligado" : dev.on === false ? "desligado" : "online";
 
   const box = card.querySelector(".controls");
   const controls = irControls(dev, box) || (dev.connected ? feederControls(dev, box) : null);
@@ -238,17 +389,30 @@ function render(dev) {
   if (controls && !box.contains(document.activeElement) && !box.querySelector(".ir details"))
     box.replaceChildren(...controls);
 
-  const table = card.querySelector(".dps");
-  table.replaceChildren(
-    ...dev.dps.map((d) => {
-      const tr = document.createElement("tr");
-      const a = document.createElement("td");
-      a.textContent = d.code ? `${d.code} (DP ${d.dp})` : `DP ${d.dp}`;
-      const b = document.createElement("td");
-      b.textContent = fmt(d.value);
-      tr.append(a, b);
-      return tr;
-    })
+  const row = (label, value) => {
+    const tr = document.createElement("tr");
+    const a = document.createElement("td");
+    a.textContent = label;
+    const b = document.createElement("td");
+    b.textContent = value;
+    tr.append(a, b);
+    return tr;
+  };
+  card.querySelector(".dps").replaceChildren(
+    ...(dev.product ? [row("Modelo", dev.product)] : []),
+    ...(dev.category ? [row("Categoria", dev.category)] : []),
+    row("ID", dev.id),
+    ...(() => {
+      const c = feederCache.get(dev.id);
+      if (c?.error) return [row("Nuvem", c.error)];
+      return [
+        ...(c?.info?.meal_plan ? [row("meal_plan (nuvem)", c.info.meal_plan)] : []),
+        ...(c?.info?.errors || []).map((e) => row("Nuvem", e)),
+      ];
+    })(),
+    ...dev.dps
+      .filter((d) => d.value !== null)
+      .map((d) => row(d.code ? `${d.code} (DP ${d.dp})` : `DP ${d.dp}`, fmt(d.value)))
   );
 }
 
@@ -291,7 +455,7 @@ const organize = document.getElementById("organize");
 const organizing = () => organize.getAttribute("aria-pressed") === "true";
 function setOrganizing(on) {
   organize.setAttribute("aria-pressed", on);
-  organize.textContent = on ? "Concluir" : "Organizar lista";
+  organize.textContent = on ? "Concluir" : "Organizar";
   list.classList.toggle("organizing", on);
   for (const card of cards.values()) {
     card.querySelector(".order").hidden = !on;

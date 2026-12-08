@@ -574,6 +574,58 @@ async fn ir_ac(
         .map_err(|e| needs_service(e, IR_SERVICE))
 }
 
+// ---- Alimentador: histórico e programação vêm da nuvem ----
+
+#[derive(Serialize)]
+struct FeederInfo {
+    /// Última refeição servida (ms desde 1970) e porções.
+    last_ms: Option<i64>,
+    last_portions: Option<i64>,
+    /// Programação como o aparelho guarda (base64 ou hex).
+    meal_plan: Option<String>,
+    /// O que deu errado ao buscar cada parte (para mostrar nos Detalhes).
+    errors: Vec<String>,
+}
+
+#[tauri::command]
+async fn feeder_info(app: AppHandle, id: String) -> Result<FeederInfo, String> {
+    let c = dev_cloud_required(&app).await?;
+    let mut info = FeederInfo {
+        last_ms: None,
+        last_portions: None,
+        meal_plan: None,
+        errors: Vec::new(),
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let portions = |v: &str| v.trim_matches('"').parse::<i64>().ok().filter(|n| *n > 0);
+    match c
+        .report_logs(&id, &["feed_report"], now - 7 * 24 * 3600 * 1000, now)
+        .await
+    {
+        Ok(logs) => match logs.iter().find(|l| portions(&l.value).is_some()) {
+            Some(l) => {
+                info.last_ms = Some(l.event_time);
+                info.last_portions = portions(&l.value);
+            }
+            None => info.errors.push(format!(
+                "histórico: nenhuma refeição nos últimos 7 dias ({} registros)",
+                logs.len()
+            )),
+        },
+        Err(e) => info.errors.push(format!("histórico: {e}")),
+    }
+    match c.device_status(&id).await {
+        Ok(st) => match st.into_iter().find(|(code, _)| code == "meal_plan") {
+            Some((_, Value::String(p))) => info.meal_plan = Some(p),
+            _ => info
+                .errors
+                .push("programação: a nuvem não mandou meal_plan".into()),
+        },
+        Err(e) => info.errors.push(format!("programação: {e}")),
+    }
+    Ok(info)
+}
+
 // ---- Atualizações (GitHub Releases, assinadas) ----
 
 #[derive(Serialize, serde::Deserialize)]
@@ -1039,6 +1091,7 @@ fn main() {
             set_auto_update,
             set_autostart,
             ir_remotes,
+            feeder_info,
             ir_send,
             ir_ac,
             update_check,

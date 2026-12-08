@@ -560,6 +560,85 @@ impl TuyaCloud {
     }
 }
 
+impl TuyaCloud {
+    /// Estado atual de todos os DPs do aparelho segundo a nuvem (inclui os que
+    /// o aparelho não manda pela rede local, como a programação do alimentador).
+    pub async fn device_status(&self, device_id: &str) -> Result<Vec<(String, Value)>> {
+        let r = self
+            .request(&format!("/v1.0/devices/{device_id}/status"), &[], true)
+            .await?;
+        Ok(r.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|it| Some((it["code"].as_str()?.to_string(), it["value"].clone())))
+            .collect())
+    }
+
+    /// Histórico de valores reportados (mais novos primeiro), entre `start_ms` e `end_ms`.
+    pub async fn report_logs(
+        &self,
+        device_id: &str,
+        codes: &[&str],
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<ReportLog>> {
+        let q = [
+            ("codes", codes.join(",")),
+            ("start_time", start_ms.to_string()),
+            ("end_time", end_ms.to_string()),
+            ("size", "50".to_string()),
+        ];
+        let r = match self
+            .request(
+                &format!("/v2.0/cloud/thing/{device_id}/report-logs"),
+                &q,
+                true,
+            )
+            .await
+        {
+            Ok(r) => r,
+            // API antiga de logs (type 7 = valor reportado pelo aparelho).
+            Err(e) => {
+                let mut q = q.to_vec();
+                q.push(("type", "7".to_string()));
+                self.request(&format!("/v1.0/devices/{device_id}/logs"), &q, true)
+                    .await
+                    .map_err(|_| e)?
+            }
+        };
+        Ok(parse_report_logs(&r))
+    }
+}
+
+/// Um valor reportado pelo aparelho, com o horário (ms desde 1970).
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportLog {
+    pub code: String,
+    pub value: String,
+    pub event_time: i64,
+}
+
+fn parse_report_logs(r: &Value) -> Vec<ReportLog> {
+    let mut v: Vec<ReportLog> = r["logs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            Some(ReportLog {
+                code: l["code"].as_str()?.to_string(),
+                value: match &l["value"] {
+                    Value::String(s) => s.clone(),
+                    Value::Null => return None,
+                    other => other.to_string(),
+                },
+                event_time: l["event_time"].as_i64()?,
+            })
+        })
+        .collect();
+    v.sort_by_key(|l| std::cmp::Reverse(l.event_time));
+    v
+}
+
 /// Um controle cadastrado no controle universal IR.
 #[derive(Debug, Clone, Serialize)]
 pub struct IrRemote {
@@ -893,6 +972,17 @@ mod tests {
         assert_eq!(m["1"].code, "switch_1");
         assert_eq!(m["7"].values["max"], json!(86400));
         assert_eq!(m["14"].kind, "Enum");
+    }
+
+    #[test]
+    fn report_logs_newest_first() {
+        let l = parse_report_logs(&json!({"logs": [
+            {"code": "feed_report", "value": "1", "event_time": 1000},
+            {"code": "feed_report", "value": 2, "event_time": 3000},
+            {"code": "feed_report", "event_time": 2000}
+        ]}));
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].value.as_str(), l[0].event_time), ("2", 3000));
     }
 
     #[test]

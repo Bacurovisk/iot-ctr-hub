@@ -14,6 +14,7 @@
     </nav>
     <div class="header-actions">
       <button id="open-import" title="Conta do Smart Life / Tuya Smart">Conta</button>
+      <button id="open-settings" class="icon" title="Configurações" aria-label="Configurações">⚙</button>
       <button id="reload" class="icon" title="Atualizar e buscar aparelhos novos na conta" aria-label="Atualizar e buscar aparelhos novos">⟳</button>
     </div>
   </header>
@@ -39,7 +40,7 @@
   <!-- Dispositivos -->
   <div id="view-devices" role="tabpanel" aria-labelledby="tab-devices">
     <div class="toolbar">
-      <button id="organize" aria-pressed="false" title="Arraste os cartões ou use as setas para mudar a ordem">Organizar lista</button>
+      <button id="organize" aria-pressed="false" title="Arraste os cartões ou use as setas para mudar a ordem">Organizar</button>
     </div>
     <main id="list" aria-live="polite"></main>
     <p id="empty" class="hint center" hidden>Nenhum dispositivo no devices.json.</p>
@@ -48,8 +49,7 @@
   <!-- Cenas e automações do app do celular -->
   <div id="view-scenes" role="tabpanel" aria-labelledby="tab-scenes" hidden>
     <div class="toolbar">
-      <p class="hint grow">Cenas e automações do app <b>Smart Life</b> / <b>Tuya Smart</b>. Elas rodam na
-        nuvem da Tuya; para criar ou editar, use o app do celular.</p>
+      <p class="hint grow">Cenas e automações do app <b>Smart Life</b> / <b>Tuya Smart</b>. Para criar ou editar, use o app do celular.</p>
       <button id="organize-scenes" aria-pressed="false" title="Arraste os cartões ou use as setas para mudar a ordem">Organizar</button>
     </div>
     <main id="scenes"></main>
@@ -67,7 +67,7 @@
         </div>
         <div class="info">
           <h2 class="name"></h2>
-          <p class="meta"><span class="dot"></span><span class="state"></span><span class="product"></span></p>
+          <p class="meta"><span class="dot"></span><span class="state"></span><span class="extra"></span></p>
         </div>
         <label class="switch">
           <input type="checkbox" role="switch">
@@ -168,16 +168,29 @@
 
     <div id="import-result" hidden></div>
     <p id="import-error" class="error-text" role="alert"></p>
-    <div class="about gate-hide">
-      <span id="about-version"></span>
-      <label class="inline"><input type="checkbox" id="auto-update"> Procurar atualizações ao abrir</label>
-      <label class="inline"><input type="checkbox" id="autostart"> Iniciar com o Windows (na bandeja)</label>
-      <button type="button" id="check-update">Procurar agora</button>
-      <span id="update-status" aria-live="polite"></span>
-    </div>
     <div class="dialog-buttons">
       <button type="button" id="import-cancel">Fechar</button>
       <button type="button" class="primary" id="import-restart" hidden>Reiniciar o app</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings">
+    <h2>Configurações</h2>
+    <div class="stack">
+      <label class="inline"><input type="checkbox" id="autostart"> Iniciar com o Windows (abre na bandeja)</label>
+      <label class="inline"><input type="checkbox" id="show-details"> Mostrar "Detalhes" nos cartões dos aparelhos</label>
+      <fieldset class="stack">
+        <legend>Atualizações</legend>
+        <p class="hint" id="about-version"></p>
+        <label class="inline"><input type="checkbox" id="auto-update"> Procurar atualizações ao abrir</label>
+        <div class="row">
+          <button type="button" id="check-update">Procurar agora</button>
+          <span id="update-status" class="hint" aria-live="polite"></span>
+        </div>
+      </fieldset>
+    </div>
+    <div class="dialog-buttons">
+      <button type="button" id="settings-close">Fechar</button>
     </div>
   </dialog>
 

@@ -26,7 +26,18 @@ Baixe o instalador em [Releases](https://github.com/Bacurovisk/iot-ctr-hub/relea
 Pronto: os aparelhos da conta aparecem no PC. A lista é conferida a cada 5 minutos (ou na hora
 pelo botão ⟳), então aparelhos adicionados, renomeados ou removidos no celular também mudam no
 PC, sem reiniciar. Aparelhos novos são pareados pelo app do celular. Para mudar a ordem da
-lista, use **Organizar lista** e arraste os cartões (ou use as setas).
+lista, use **Organizar** e arraste os cartões (ou use as setas). Na engrenagem (⚙) ficam as
+configurações: iniciar com o Windows (abre direto na bandeja), mostrar ou esconder os
+**Detalhes** dos cartões e as atualizações.
+
+- **Bolinha**: verde ligado (ou online, para aparelhos sem liga/desliga), cinza desligado,
+  vermelha offline. Tomadas com medição mostram corrente, potência e tensão ao lado.
+
+- **Alimentador de pet**: o cartão tem **Servir** (com o número de porções) e mostra a última
+  refeição, a próxima programada e a bateria. Aparelhos sem liga/desliga não mostram o botão.
+- **Controle universal (IR)**: **Mostrar controles** lista os controles cadastrados no celular
+  e as teclas de cada um, inclusive as aprendidas. Precisa da conta de desenvolvedor (abaixo)
+  com o serviço **IR Control Hub Open Service** autorizado.
 
 - **Só Smart Life e Tuya Smart funcionam.** Aparelhos em apps de marca própria precisam ser
   removidos de lá e pareados de novo no Smart Life.
@@ -34,14 +45,16 @@ lista, use **Organizar lista** e arraste os cartões (ou use as setas).
   funcionar, use **Conta > Conta de desenvolvedor** com um projeto gratuito em
   [platform.tuya.com](https://platform.tuya.com) (vincule a conta do app em
   **Devices > Link App Account** e use o Access ID e o Access Secret). Marque **Lembrar neste
-  PC** para o app buscar aparelhos novos sozinho e mostrar as cenas.
+  PC** para o app buscar aparelhos novos sozinho e mostrar as cenas. Serviços que o projeto
+  precisa ter autorizados (**Service API > Go to Authorize**): **IoT Core**, **Smart Home Scene
+  Linkage** (cenas) e **IR Control Hub Open Service** (controle universal).
 
 ## Cenas
 
 A aba **Cenas** mostra as cenas e automações criadas no app do celular: dá para executar uma
 cena e ativar ou pausar uma automação. Elas rodam na nuvem da Tuya, então não há conflito com o
 celular. Pelo login por QR a Tuya só mostra as cenas; as automações aparecem com a conta de
-desenvolvedor (com o serviço **Smart Home Scene Linkage** autorizado no projeto).
+desenvolvedor. Use **Organizar** para mudar a ordem (fica salva neste PC).
 
 ## Problemas comuns
 
@@ -55,7 +68,7 @@ desenvolvedor (com o serviço **Smart Home Scene Linkage** autorizado no projeto
 
 | pasta | o que é |
 |-------|---------|
-| `crates/iotctr-core` | biblioteca: protocolo local Tuya 3.1 a 3.5 (via [`rustuya`](https://crates.io/crates/rustuya)), conexões contínuas, eventos, rotinas e nuvem |
+| `crates/iotctr-core` | biblioteca: protocolo local Tuya 3.1 a 3.5 (via [`rustuya`](https://crates.io/crates/rustuya)), conexões contínuas, eventos, nuvem, cenas e IR (e as rotinas locais usadas pela linha de comando) |
 | `crates/iotctr-cli` | linha de comando `iotctr` |
 | `crates/iotctr-desktop` | o app (Tauri 2, interface em HTML/JS puro) |
 

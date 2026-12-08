@@ -1,4 +1,5 @@
-// Atualizações: aviso de versão nova (vinda do GitHub Releases) e opção de procurar ao abrir.
+// Configurações (engrenagem): atualizações, iniciar com o Windows e "Detalhes" nos cartões.
+// Também o aviso de versão nova vinda do GitHub Releases.
 (() => {
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -43,7 +44,7 @@
       $("update-status").textContent = String(e);
     })
   );
-  // O resultado aparece ao lado do botão: o aviso flutuante fica atrás da janela Conta.
+  // O resultado aparece ao lado do botão: o aviso flutuante fica atrás da janela.
   $("check-update").addEventListener("click", async () => {
     const btn = $("check-update");
     const status = $("update-status");
@@ -53,7 +54,7 @@
       const info = await invoke("update_check");
       if (info) {
         status.textContent = "";
-        $("importer").close();
+        $("settings").close();
         offer(info);
       } else {
         status.textContent = "Você já está na versão mais nova.";
@@ -67,5 +68,23 @@
   $("update-now").addEventListener("click", install);
   $("update-later").addEventListener("click", () => (banner.hidden = true));
   listen("update-available", (e) => offer(e.payload));
+  // Mostrar "Detalhes" nos cartões (guardado neste PC).
+  const DETAILS_KEY = "iotctr.showDetails";
+  const applyDetails = () =>
+    document.body.classList.toggle("no-details", localStorage.getItem(DETAILS_KEY) === "0");
+  $("show-details").addEventListener("change", (ev) => {
+    localStorage.setItem(DETAILS_KEY, ev.target.checked ? "1" : "0");
+    applyDetails();
+  });
+  applyDetails();
+
+  $("open-settings").addEventListener("click", () => {
+    $("update-status").textContent = "";
+    $("show-details").checked = localStorage.getItem(DETAILS_KEY) !== "0";
+    loadAbout();
+    $("settings").showModal();
+  });
+  $("settings-close").addEventListener("click", () => $("settings").close());
+
   loadAbout();
 })();
