@@ -45,7 +45,8 @@
     }
     result.replaceChildren(...lines);
     result.hidden = false;
-    restart.hidden = !(rep.added.length || rep.key_changed.length || rep.removed.length);
+    // A lista nova já foi aplicada; não precisa reiniciar.
+    restart.hidden = true;
   }
 
   // ---- Login por QR ----
@@ -178,8 +179,15 @@
     form.region.replaceChildren(...info.regions.map((r) => new Option(r.label, r.value)));
     form.region.value = info.settings.region || "us";
     form.client_id.value = info.settings.client_id || "";
+    $("secret-saved").hidden = !info.settings.has_secret;
+    form.secret.placeholder = info.settings.has_secret ? "(salvo neste PC)" : "";
     (form.client_id.value ? form.secret : form.client_id).focus();
   }
+
+  $("forget-secret").addEventListener("click", async () => {
+    await invoke("cloud_forget_secret");
+    await loadDev();
+  });
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -191,10 +199,10 @@
         region: form.region.value,
         clientId: form.client_id.value.trim(),
         secret: form.secret.value.trim(),
+        remember: form.remember.checked,
       });
-      form.secret.value = "";
       showReport(rep);
-      restart.hidden = false;
+      await loadDev();
       if (gated()) setTimeout(() => invoke("restart_app"), 1500);
     } catch (e) {
       errorEl.textContent = String(e);
@@ -251,11 +259,9 @@
     if (rep.added.length) parts.push(`novos: ${rep.added.join(", ")}`);
     if (rep.removed.length) parts.push(`removidos: ${rep.removed.join(", ")}`);
     if (rep.key_changed.length) parts.push(`chave nova: ${rep.key_changed.join(", ")}`);
-    $("sync-text").textContent =
-      `A lista de aparelhos mudou na sua conta (${parts.join("; ")}). Reinicie o app para aplicar.`;
+    $("sync-text").textContent = `A lista de aparelhos foi atualizada pela conta (${parts.join("; ")}).`;
     banner.hidden = false;
   });
-  $("sync-restart").addEventListener("click", () => invoke("restart_app"));
   $("sync-later").addEventListener("click", () => (banner.hidden = true));
 
   gate();

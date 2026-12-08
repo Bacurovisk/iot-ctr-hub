@@ -150,5 +150,26 @@ async fn hub_controls_fake_device() {
         Err(iotctr_core::Error::UnknownDevice(_))
     ));
 
+    // Lista nova com o Hub rodando: renomeia sem reconectar, acrescenta um
+    // aparelho (que fica offline) e muda a ordem.
+    let mut renamed = hub.config(ID).unwrap();
+    renamed.name = "Chave Sala".into();
+    let mut extra = renamed.clone();
+    extra.id = "eb99zzzzzzzzzzzzzzzzzz".into();
+    extra.name = "Outro".into();
+    extra.port = Some(1);
+    hub.reload(vec![extra.clone(), renamed]).await.unwrap();
+    let names: Vec<String> = hub.devices().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, ["Outro", "Chave Sala"]);
+    let snap = hub.device("chave sala").unwrap();
+    assert!(snap.connected, "renomear não pode derrubar a conexão");
+    assert_eq!(snap.is_on(), Some(true));
+    assert!(hub.turn_off("chave sala").await.unwrap());
+
+    // Tirar da lista desconecta.
+    hub.reload(vec![extra]).await.unwrap();
+    assert!(hub.device("chave").is_err());
+    assert_eq!(hub.devices().len(), 1);
+
     hub.shutdown().await;
 }

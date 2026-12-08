@@ -100,7 +100,7 @@ fn print_snapshot(hub: &Hub, s: &DeviceSnapshot) {
     println!("{}  [{}]  {}", s.name, conn, on_off(s.is_on()));
     let cfg = hub.config(&s.id).ok();
     for (dp, v) in &s.dps {
-        let code = cfg.and_then(|c| c.dp_code(dp)).unwrap_or("");
+        let code = cfg.as_ref().and_then(|c| c.dp_code(dp)).unwrap_or("");
         println!("    DP {dp:>3} {code:<16} = {v}");
     }
 }
@@ -334,7 +334,7 @@ async fn main() -> Result<()> {
                             HubEvent::Changed { id, name, changes } => {
                                 let cfg = hub.config(&id).ok();
                                 let parts: Vec<String> = changes.iter().map(|(dp, v)| {
-                                    match cfg.and_then(|c| c.dp_code(dp)) {
+                                    match cfg.as_ref().and_then(|c| c.dp_code(dp)) {
                                         Some(code) => format!("{code}={v}"),
                                         None => format!("DP{dp}={v}"),
                                     }

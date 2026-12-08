@@ -6,10 +6,9 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use iotctr_core::{
-    DeviceSnapshot, Hub, RoutineFile, Scheduler,
-    cloud::MergeReport,
-    routines::{self, Trigger},
-    sharing::{Account, LoginPoll, QrLogin},
+    DeviceConfig, DeviceSnapshot, Hub,
+    cloud::{MergeReport, Scene},
+    sharing::{Account, LoginPoll, QrLogin, SharingClient},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -23,31 +22,11 @@ use tauri::{
 struct AppState {
     hub: Option<Arc<Hub>>,
     config_path: PathBuf,
-    load_error: Option<String>,
-    routines_path: PathBuf,
-    scheduler: Option<Scheduler>,
-    /// Rotinas quando não há Hub (sem devices.json): dá para ver, mas não rodam.
-    routines_fallback: std::sync::Mutex<RoutineFile>,
+    load_error: std::sync::Mutex<Option<String>>,
     /// Login por QR em andamento.
     qr: tokio::sync::Mutex<Option<QrLogin>>,
-    /// Uma sincronização com a conta por vez.
+    /// Uma sincronização (ou mudança no devices.json) por vez.
     sync_lock: tokio::sync::Mutex<()>,
-}
-
-#[derive(Serialize)]
-struct RoutineView {
-    id: String,
-    description: String,
-    /// Próxima execução em texto local ("hoje 23:00"), ou None.
-    next: Option<String>,
-}
-
-#[derive(Serialize)]
-struct RoutinesOverview {
-    path: String,
-    file: RoutineFile,
-    views: Vec<RoutineView>,
-    running: bool,
 }
 
 fn when_label(t: chrono::DateTime<chrono::Local>) -> String {
@@ -63,37 +42,25 @@ fn when_label(t: chrono::DateTime<chrono::Local>) -> String {
     format!("{day} {}", t.format("%H:%M"))
 }
 
-fn routines_overview(state: &AppState) -> RoutinesOverview {
-    let file = match &state.scheduler {
-        Some(s) => s.current(),
-        None => state.routines_fallback.lock().unwrap().clone(),
-    };
-    let now = chrono::Local::now();
-    let views = file
-        .routines
-        .iter()
-        .map(|r| RoutineView {
-            id: r.id.clone(),
-            description: r.describe(),
-            next: match (&r.trigger, r.enabled) {
-                (_, false) => None,
-                (Trigger::OnFor { .. }, _) => Some("quando ligado".into()),
-                (t, _) => routines::next_fire(t, now, file.location).map(when_label),
-            },
-        })
-        .collect();
-    RoutinesOverview {
-        path: state.routines_path.display().to_string(),
-        file,
-        views,
-        running: state.scheduler.is_some(),
-    }
-}
-
 #[derive(Serialize, serde::Deserialize, Default)]
 struct CloudSettings {
     region: Option<iotctr_core::cloud::Region>,
     client_id: String,
+    /// Só é salvo se o usuário marcar "lembrar neste PC" (permite buscar
+    /// aparelhos novos sozinho). Fica na pasta de configuração do usuário.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    secret: String,
+    /// Aparelhos que vieram desta conta na última busca.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    synced_ids: Vec<String>,
+}
+
+/// O que a interface vê das configurações (nunca o segredo em si).
+#[derive(Serialize)]
+struct CloudSettingsView {
+    region: Option<iotctr_core::cloud::Region>,
+    client_id: String,
+    has_secret: bool,
 }
 
 #[derive(Serialize)]
@@ -104,7 +71,7 @@ struct RegionOption {
 
 #[derive(Serialize)]
 struct CloudInfo {
-    settings: CloudSettings,
+    settings: CloudSettingsView,
     regions: Vec<RegionOption>,
 }
 
@@ -115,14 +82,29 @@ fn cloud_settings_path(app: &AppHandle) -> Option<PathBuf> {
         .map(|d| d.join("cloud.json"))
 }
 
-#[tauri::command]
-fn get_cloud_info(app: AppHandle) -> CloudInfo {
-    let settings = cloud_settings_path(&app)
+fn load_cloud_settings(app: &AppHandle) -> CloudSettings {
+    cloud_settings_path(app)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn save_cloud_settings(app: &AppHandle, s: &CloudSettings) {
+    if let Some(p) = cloud_settings_path(app) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+        let _ = std::fs::write(p, serde_json::to_string_pretty(s).unwrap_or_default());
+    }
+}
+
+#[tauri::command]
+fn get_cloud_info(app: AppHandle) -> CloudInfo {
+    let s = load_cloud_settings(&app);
     CloudInfo {
-        settings,
+        settings: CloudSettingsView {
+            region: s.region,
+            client_id: s.client_id,
+            has_secret: !s.secret.is_empty(),
+        },
         regions: iotctr_core::cloud::Region::ALL
             .iter()
             .map(|r| RegionOption {
@@ -133,54 +115,101 @@ fn get_cloud_info(app: AppHandle) -> CloudInfo {
     }
 }
 
-/// Busca aparelhos e chaves na nuvem Tuya e atualiza o devices.json.
-/// O Access Secret não é salvo em lugar nenhum.
-#[tauri::command]
-async fn cloud_import(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    region: iotctr_core::cloud::Region,
-    client_id: String,
-    secret: String,
+/// Conecta na nuvem com a conta de desenvolvedor salva (se o segredo foi lembrado).
+async fn saved_dev_cloud(app: &AppHandle) -> Result<Option<iotctr_core::cloud::TuyaCloud>, String> {
+    let s = load_cloud_settings(app);
+    let (Some(region), false, false) = (s.region, s.client_id.is_empty(), s.secret.is_empty())
+    else {
+        return Ok(None);
+    };
+    iotctr_core::cloud::TuyaCloud::connect(region, &s.client_id, &s.secret)
+        .await
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Busca a lista na conta de desenvolvedor e grava no devices.json.
+async fn dev_sync(
+    app: &AppHandle,
+    cloud: &iotctr_core::cloud::TuyaCloud,
 ) -> Result<MergeReport, String> {
     use iotctr_core::cloud;
-    let cloud = cloud::TuyaCloud::connect(region, &client_id, &secret)
-        .await
-        .map_err(|e| e.to_string())?;
+    let state = app.state::<AppState>();
+    let _one_at_a_time = state.sync_lock.lock().await;
     let mut fresh = cloud.fetch_configs().await.map_err(|e| e.to_string())?;
     if fresh.is_empty() {
         return Err("a nuvem não listou nenhum aparelho. Vincule a conta do Smart Life ou Tuya Smart ao projeto (portal Tuya > Devices > Link App Account).".into());
     }
-    // IP e versão ajudam a conectar mais rápido; se a busca falhar, o Hub descobre sozinho.
-    let _ = cloud::fill_from_lan(&mut fresh, Duration::from_secs(5)).await;
-
     let path = state.config_path.clone();
     let existing = if path.is_file() {
-        iotctr_core::DeviceConfig::load(&path).map_err(|e| e.to_string())?
+        DeviceConfig::load(&path).map_err(|e| e.to_string())?
     } else {
         Vec::new()
     };
-    let (merged, report) = cloud::merge(existing, fresh);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // IP e versão ajudam a conectar mais rápido; se a busca falhar, o Hub descobre sozinho.
+    if fresh.iter().any(|f| !existing.iter().any(|e| e.id == f.id)) {
+        let _ = cloud::fill_from_lan(&mut fresh, Duration::from_secs(5)).await;
     }
-    cloud::save_devices(&path, &merged).map_err(|e| e.to_string())?;
-
-    if let Some(p) = cloud_settings_path(&app) {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-        let s = CloudSettings {
-            region: Some(region),
-            client_id,
-        };
-        let _ = std::fs::write(p, serde_json::to_string_pretty(&s).unwrap_or_default());
+    let before = serde_json::to_string(&existing).unwrap_or_default();
+    let mut settings = load_cloud_settings(app);
+    let (merged, report) = cloud::merge_tracked(existing, fresh, &mut settings.synced_ids);
+    save_cloud_settings(app, &settings);
+    if serde_json::to_string(&merged).unwrap_or_default() != before {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        cloud::save_devices(&path, &merged).map_err(|e| e.to_string())?;
     }
     Ok(report)
+}
+
+/// Busca aparelhos e chaves na nuvem Tuya e atualiza o devices.json.
+/// Com `remember`, o Access Secret fica salvo para as próximas buscas automáticas.
+/// Sem segredo digitado, usa o salvo.
+#[tauri::command]
+async fn cloud_import(
+    app: AppHandle,
+    region: iotctr_core::cloud::Region,
+    client_id: String,
+    secret: String,
+    remember: bool,
+) -> Result<MergeReport, String> {
+    let mut settings = load_cloud_settings(&app);
+    let client_id = client_id.trim().to_string();
+    let secret = match secret.trim() {
+        "" if settings.client_id == client_id && !settings.secret.is_empty() => {
+            settings.secret.clone()
+        }
+        "" => return Err("digite o Access Secret".into()),
+        s => s.to_string(),
+    };
+    let cloud = iotctr_core::cloud::TuyaCloud::connect(region, &client_id, &secret)
+        .await
+        .map_err(|e| e.to_string())?;
+    if settings.client_id != client_id {
+        settings.synced_ids.clear();
+    }
+    settings.region = Some(region);
+    settings.client_id = client_id;
+    settings.secret = if remember { secret } else { String::new() };
+    save_cloud_settings(&app, &settings);
+    let report = dev_sync(&app, &cloud).await?;
+    apply_devices(&app).await;
+    Ok(report)
+}
+
+/// Esquece o Access Secret salvo.
+#[tauri::command]
+fn cloud_forget_secret(app: AppHandle) {
+    let mut s = load_cloud_settings(&app);
+    s.secret.clear();
+    save_cloud_settings(&app, &s);
 }
 
 // ---- Conta Smart Life / Tuya Smart (login por QR) ----
 
 /// De quanto em quanto tempo a lista de aparelhos é conferida com a conta.
-const SYNC_EVERY: Duration = Duration::from_secs(10 * 60);
+const SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
 
 fn account_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -273,9 +302,76 @@ async fn sync_account(app: &AppHandle, lan: bool) -> Result<Option<MergeReport>,
 
 #[tauri::command]
 async fn account_sync(app: AppHandle) -> Result<MergeReport, String> {
-    sync_account(&app, true)
+    let rep = sync_account(&app, true)
         .await?
-        .ok_or_else(|| "entre com a conta primeiro".to_string())
+        .ok_or_else(|| "entre com a conta primeiro".to_string())?;
+    apply_devices(&app).await;
+    Ok(rep)
+}
+
+/// Confere todas as contas salvas (QR e desenvolvedor) e aplica a lista nova
+/// na hora, sem reiniciar. Devolve o que mudou (vazio se nada).
+async fn sync_all(app: &AppHandle) -> Result<MergeReport, String> {
+    let mut total = MergeReport::default();
+    let mut errors = Vec::new();
+    let mut add = |r: MergeReport| {
+        total.added.extend(r.added);
+        total.key_changed.extend(r.key_changed);
+        total.removed.extend(r.removed);
+    };
+    match sync_account(app, true).await {
+        Ok(Some(r)) => add(r),
+        Ok(None) => {}
+        Err(e) => errors.push(e),
+    }
+    match saved_dev_cloud(app).await {
+        Ok(Some(cloud)) => match dev_sync(app, &cloud).await {
+            Ok(r) => add(r),
+            Err(e) => errors.push(e),
+        },
+        Ok(None) => {}
+        Err(e) => errors.push(e),
+    }
+    if total.changed() {
+        apply_devices(app).await;
+    }
+    match (total.changed(), errors.is_empty()) {
+        (false, false) => Err(errors.join("; ")),
+        _ => Ok(total),
+    }
+}
+
+/// Botão ⟳: busca aparelhos novos nas contas salvas agora.
+#[tauri::command]
+async fn sync_now(app: AppHandle) -> Result<MergeReport, String> {
+    sync_all(&app).await
+}
+
+/// Relê o devices.json e aplica no Hub e na bandeja, sem reiniciar.
+async fn apply_devices(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(hub) = state.hub.clone() else {
+        return;
+    };
+    let cfgs = match DeviceConfig::load(&state.config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            *state.load_error.lock().unwrap() = Some(e.to_string());
+            let _ = app.emit("devices-reload", ());
+            return;
+        }
+    };
+    match hub.reload(cfgs).await {
+        Ok(()) => *state.load_error.lock().unwrap() = None,
+        Err(e) => *state.load_error.lock().unwrap() = Some(e.to_string()),
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Ok(menu) = build_menu(app, Some(&hub)) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        update_tray(&tray, &hub);
+    }
+    let _ = app.emit("devices-reload", ());
 }
 
 /// Sai da conta. Os aparelhos continuam no devices.json e funcionando pela rede local.
@@ -295,13 +391,13 @@ async fn account_logout(app: AppHandle, state: State<'_, AppState>) -> Result<()
     }
 }
 
-/// Confere a conta de tempos em tempos e avisa a interface se a lista mudou.
+/// Confere as contas de tempos em tempos; se a lista mudou, aplica e avisa a interface.
 fn spawn_account_sync(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(20)).await;
         loop {
-            match sync_account(&app, true).await {
-                Ok(Some(rep)) if rep.changed() => {
+            match sync_all(&app).await {
+                Ok(rep) if rep.changed() => {
                     let _ = app.emit("account-sync", rep);
                 }
                 Ok(_) => {}
@@ -310,6 +406,172 @@ fn spawn_account_sync(app: AppHandle) {
             tokio::time::sleep(SYNC_EVERY).await;
         }
     });
+}
+
+// ---- Cenas e automações do app do celular ----
+
+#[derive(Serialize)]
+struct ScenesView {
+    /// "dev" (conta de desenvolvedor: cenas e automações) ou "qr" (só cenas).
+    source: &'static str,
+    scenes: Vec<Scene>,
+}
+
+#[tauri::command]
+async fn scenes_list(app: AppHandle) -> Result<ScenesView, String> {
+    let dev_err = match saved_dev_cloud(&app).await {
+        Ok(Some(c)) => match c.scenes().await {
+            Ok(scenes) => {
+                return Ok(ScenesView {
+                    source: "dev",
+                    scenes,
+                });
+            }
+            Err(e) => Some(needs_service(e, SCENE_SERVICE)),
+        },
+        Ok(None) => None,
+        Err(e) => Some(e),
+    };
+    match with_sharing(&app, |mut c| async move {
+        let r = c.scenes().await;
+        (c, r)
+    })
+    .await
+    {
+        Some(Ok(scenes)) => Ok(ScenesView {
+            source: "qr",
+            scenes,
+        }),
+        Some(Err(e)) => Err(e),
+        None => Err(dev_err.unwrap_or_else(|| {
+            "entre com a conta (QR) ou salve o Access Secret da conta de desenvolvedor para ver as cenas".into()
+        })),
+    }
+}
+
+/// Roda `f` com o login por QR salvo e guarda o token se ele foi renovado.
+/// `None` se não há login.
+async fn with_sharing<T, F, Fut>(app: &AppHandle, f: F) -> Option<Result<T, String>>
+where
+    F: FnOnce(SharingClient) -> Fut,
+    Fut: std::future::Future<Output = (SharingClient, iotctr_core::Result<T>)>,
+{
+    let path = account_path(app).ok()?;
+    let mut acc = Account::load(&path).ok()??;
+    let client = match SharingClient::new(acc.session.clone()) {
+        Ok(c) => c,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let (mut client, r) = f(client).await;
+    if client.take_changed() {
+        acc.session = client.session().clone();
+        let _ = acc.save(&path);
+    }
+    Some(r.map_err(|e| e.to_string()))
+}
+
+#[tauri::command]
+async fn scene_run(
+    app: AppHandle,
+    source: String,
+    home_id: String,
+    id: String,
+) -> Result<(), String> {
+    if source == "dev" {
+        let c = saved_dev_cloud(&app)
+            .await?
+            .ok_or("Access Secret não está salvo")?;
+        return c
+            .trigger_scene(&home_id, &id)
+            .await
+            .map_err(|e| needs_service(e, SCENE_SERVICE));
+    }
+    with_sharing(&app, |mut c| async move {
+        let r = c.trigger_scene(&home_id, &id).await;
+        (c, r)
+    })
+    .await
+    .unwrap_or_else(|| Err("entre com a conta primeiro".into()))
+}
+
+#[tauri::command]
+async fn scene_set_enabled(
+    app: AppHandle,
+    home_id: String,
+    id: String,
+    on: bool,
+) -> Result<(), String> {
+    let c = saved_dev_cloud(&app).await?.ok_or(
+        "ativar/pausar automações precisa da conta de desenvolvedor com o Access Secret salvo",
+    )?;
+    c.set_automation(&home_id, &id, on)
+        .await
+        .map_err(|e| needs_service(e, SCENE_SERVICE))
+}
+
+// ---- Controle universal infravermelho (pela conta de desenvolvedor) ----
+
+/// Erro de API não liberada no projeto da Tuya: diz qual serviço autorizar.
+fn needs_service(e: impl ToString, service: &str) -> String {
+    let e = e.to_string();
+    if e.contains("28841101") || e.contains("28841105") || e.contains("not subscribed") {
+        format!(
+            "o projeto da Tuya não tem o serviço \"{service}\" autorizado. Em platform.tuya.com, abra Cloud > Development > seu projeto > Service API > Go to Authorize, adicione \"{service}\" e tente de novo."
+        )
+    } else {
+        e
+    }
+}
+
+const IR_SERVICE: &str = "IR Control Hub Open Service";
+const SCENE_SERVICE: &str = "Smart Home Scene Linkage";
+
+async fn dev_cloud_required(app: &AppHandle) -> Result<iotctr_core::cloud::TuyaCloud, String> {
+    saved_dev_cloud(app).await?.ok_or_else(|| {
+        "os controles do controle universal vêm da conta de desenvolvedor: salve o Access Secret em Conta".to_string()
+    })
+}
+
+#[tauri::command]
+async fn ir_remotes(
+    app: AppHandle,
+    id: String,
+) -> Result<Vec<iotctr_core::cloud::IrRemote>, String> {
+    dev_cloud_required(&app)
+        .await?
+        .ir_remotes(&id)
+        .await
+        .map_err(|e| needs_service(e, IR_SERVICE))
+}
+
+#[tauri::command]
+async fn ir_send(
+    app: AppHandle,
+    id: String,
+    remote_id: String,
+    category_id: String,
+    key: iotctr_core::cloud::IrKey,
+) -> Result<(), String> {
+    dev_cloud_required(&app)
+        .await?
+        .ir_send(&id, &remote_id, &category_id, &key)
+        .await
+        .map_err(|e| needs_service(e, IR_SERVICE))
+}
+
+#[tauri::command]
+async fn ir_ac(
+    app: AppHandle,
+    id: String,
+    remote_id: String,
+    code: String,
+    value: i64,
+) -> Result<(), String> {
+    dev_cloud_required(&app)
+        .await?
+        .ir_ac(&id, &remote_id, &code, value)
+        .await
+        .map_err(|e| needs_service(e, IR_SERVICE))
 }
 
 // ---- Atualizações (GitHub Releases, assinadas) ----
@@ -349,14 +611,25 @@ fn load_settings(app: &AppHandle) -> AppSettings {
 struct AboutInfo {
     version: String,
     auto_update: bool,
+    autostart: bool,
 }
 
 #[tauri::command]
 fn get_about(app: AppHandle) -> AboutInfo {
+    use tauri_plugin_autostart::ManagerExt;
     AboutInfo {
         version: app.package_info().version.to_string(),
         auto_update: load_settings(&app).auto_update,
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
     }
+}
+
+/// Liga/desliga "iniciar com o Windows" (abre minimizado na bandeja).
+#[tauri::command]
+fn set_autostart(app: AppHandle, on: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if on { al.enable() } else { al.disable() }.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -376,6 +649,17 @@ struct UpdateInfo {
     notes: Option<String>,
 }
 
+fn update_err(e: tauri_plugin_updater::Error) -> String {
+    let e = e.to_string();
+    if e.contains("valid release JSON") {
+        // O release mais novo do GitHub não tem o latest.json (versão antiga
+        // ou build sem a chave de assinatura).
+        "nenhuma versão com atualização automática publicada ainda no GitHub".into()
+    } else {
+        format!("não consegui procurar atualizações: {e}")
+    }
+}
+
 /// Procura uma versão nova na página de Releases do GitHub.
 #[tauri::command]
 async fn update_check(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
@@ -385,7 +669,7 @@ async fn update_check(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
         .map_err(|e| e.to_string())?
         .check()
         .await
-        .map_err(|e| format!("não consegui procurar atualizações: {e}"))?;
+        .map_err(update_err)?;
     Ok(update.map(|u| UpdateInfo {
         version: u.version,
         notes: u.body,
@@ -401,7 +685,7 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .check()
         .await
-        .map_err(|e| format!("não consegui procurar atualizações: {e}"))?
+        .map_err(update_err)?
         .ok_or("você já está na versão mais nova")?;
     update
         .download_and_install(|_, _| {}, || {})
@@ -432,40 +716,14 @@ fn restart_app(app: AppHandle) {
     app.restart();
 }
 
-#[tauri::command]
-fn get_routines(state: State<'_, AppState>) -> RoutinesOverview {
-    routines_overview(&state)
-}
-
-#[tauri::command]
-fn save_routines(
-    state: State<'_, AppState>,
-    file: RoutineFile,
-) -> Result<RoutinesOverview, String> {
-    file.save(&state.routines_path).map_err(|e| e.to_string())?;
-    match &state.scheduler {
-        Some(s) => s.update(file),
-        None => *state.routines_fallback.lock().unwrap() = file,
-    }
-    Ok(routines_overview(&state))
-}
-
-#[tauri::command]
-async fn run_routine(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
-    let hub = hub(&state)?.clone();
-    let file = routines_overview(&state).file;
-    let r = file
-        .routines
-        .iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| format!("rotina {id} não encontrada"))?;
-    Ok(routines::run_actions(&hub, r).await.errors)
-}
-
 #[derive(Serialize, Clone)]
 struct DpView {
     dp: String,
     code: Option<String>,
+    /// Tipo vindo da nuvem: Boolean, Integer, Enum, String, Raw...
+    kind: Option<String>,
+    /// Faixa/opções (min, max, step, range...).
+    values: Value,
     value: Value,
 }
 
@@ -475,6 +733,9 @@ struct DeviceView {
     name: String,
     connected: bool,
     on: Option<bool>,
+    /// Tem liga/desliga principal? Se não, a interface não mostra o botão.
+    switchable: bool,
+    category: Option<String>,
     product: Option<String>,
     dps: Vec<DpView>,
 }
@@ -488,27 +749,41 @@ struct Overview {
 
 fn view(hub: &Hub, s: &DeviceSnapshot) -> DeviceView {
     let cfg = hub.config(&s.id).ok();
+    let info = |dp: &str| cfg.as_ref().and_then(|c| c.mapping.get(dp));
+    // Sem mapeamento, só confia no liga/desliga se o DP dele for booleano.
+    let switchable = cfg.as_ref().is_some_and(|c| c.has_switch())
+        && s.dps.get(&s.switch_dp).is_none_or(Value::is_boolean);
     DeviceView {
         id: s.id.clone(),
         name: s.name.clone(),
         connected: s.connected,
-        on: s.is_on(),
-        product: cfg.and_then(|c| c.product_name.clone()),
-        dps: sorted_dps(s)
+        on: if switchable { s.is_on() } else { None },
+        switchable,
+        category: cfg.as_ref().and_then(|c| c.category.clone()),
+        product: cfg.as_ref().and_then(|c| c.product_name.clone()),
+        dps: sorted_dps(s, cfg.as_ref())
             .into_iter()
             .map(|(dp, v)| DpView {
-                dp: dp.clone(),
-                code: cfg.and_then(|c| c.dp_code(dp)).map(str::to_string),
-                value: v.clone(),
+                code: info(&dp).map(|i| i.code.clone()),
+                kind: info(&dp).map(|i| i.kind.clone()),
+                values: info(&dp).map(|i| i.values.clone()).unwrap_or(Value::Null),
+                value: v,
+                dp,
             })
             .collect(),
     }
 }
 
-/// DPs em ordem numérica (1, 7, 14...), não alfabética (1, 14, 7...).
-fn sorted_dps(s: &DeviceSnapshot) -> Vec<(&String, &Value)> {
-    let mut v: Vec<_> = s.dps.iter().collect();
-    v.sort_by_key(|(dp, _)| (dp.parse::<u32>().unwrap_or(u32::MAX), (*dp).clone()));
+/// DPs em ordem numérica (1, 7, 14...), não alfabética (1, 14, 7...). Inclui os
+/// do mapeamento que o aparelho não reporta (comandos como "servir ração"), com valor nulo.
+fn sorted_dps(s: &DeviceSnapshot, cfg: Option<&DeviceConfig>) -> Vec<(String, Value)> {
+    let mut v: Vec<(String, Value)> = s.dps.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for dp in cfg.into_iter().flat_map(|c| c.mapping.keys()) {
+        if !s.dps.contains_key(dp) {
+            v.push((dp.clone(), Value::Null));
+        }
+    }
+    v.sort_by_key(|(dp, _)| (dp.parse::<u32>().unwrap_or(u32::MAX), dp.clone()));
     v
 }
 
@@ -523,7 +798,7 @@ fn hub<'a>(state: &'a State<'_, AppState>) -> Result<&'a Arc<Hub>, String> {
 fn get_overview(state: State<'_, AppState>) -> Overview {
     Overview {
         config_path: state.config_path.display().to_string(),
-        error: state.load_error.clone(),
+        error: state.load_error.lock().unwrap().clone(),
         devices: state
             .hub
             .as_ref()
@@ -541,6 +816,34 @@ async fn set_power(state: State<'_, AppState>, id: String, on: bool) -> Result<b
         hub.turn_off(&id).await
     };
     r.map_err(|e| e.to_string())
+}
+
+/// Define um DP qualquer (por número ou código). Ex.: servir ração.
+#[tauri::command]
+async fn set_dp(
+    state: State<'_, AppState>,
+    id: String,
+    dp: String,
+    value: Value,
+) -> Result<bool, String> {
+    let hub = hub(&state)?.clone();
+    hub.set(&id, &dp, value, Duration::from_secs(3))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Grava a nova ordem da lista (no próprio devices.json) e aplica.
+#[tauri::command]
+async fn set_order(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let _one_at_a_time = state.sync_lock.lock().await;
+        let mut cfgs = DeviceConfig::load(&state.config_path).map_err(|e| e.to_string())?;
+        cfgs.sort_by_key(|c| ids.iter().position(|i| *i == c.id).unwrap_or(usize::MAX));
+        iotctr_core::cloud::save_devices(&state.config_path, &cfgs).map_err(|e| e.to_string())?;
+    }
+    apply_devices(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -637,7 +940,7 @@ fn update_tray(tray: &TrayIcon, hub: &Hub) {
     }
 }
 
-fn build_tray(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<TrayIcon> {
+fn build_menu(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     menu.append(&MenuItem::with_id(
         app,
@@ -648,7 +951,7 @@ fn build_tray(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<TrayIcon
     )?)?;
     if let Some(hub) = hub {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
-        for c in hub.configs() {
+        for c in hub.configs().into_iter().filter(|c| c.has_switch()) {
             let label = format!("Liga/desliga: {}", c.display_name());
             menu.append(&MenuItem::with_id(
                 app,
@@ -661,7 +964,11 @@ fn build_tray(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<TrayIcon
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?)?;
+    Ok(menu)
+}
 
+fn build_tray(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<TrayIcon> {
+    let menu = build_menu(app, hub)?;
     TrayIconBuilder::with_id("main")
         .icon(Image::from_bytes(include_bytes!("../icons/tray-off.png"))?)
         .tooltip("IoT Ctr Hub")
@@ -697,20 +1004,32 @@ fn build_tray(app: &AppHandle, hub: Option<&Arc<Hub>>) -> tauri::Result<TrayIcon
         .build(app)
 }
 
+/// Argumento usado quando o app abre junto com o Windows: fica só na bandeja.
+const START_MINIMIZED: &str = "--minimized";
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(START_MINIMIZED)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             get_overview,
             set_power,
             toggle,
             refresh,
             open_config_folder,
-            get_routines,
-            save_routines,
-            run_routine,
+            set_dp,
+            set_order,
+            sync_now,
+            scenes_list,
+            scene_run,
+            scene_set_enabled,
             get_cloud_info,
             cloud_import,
+            cloud_forget_secret,
             account_status,
             qr_start,
             qr_poll,
@@ -718,6 +1037,10 @@ fn main() {
             account_logout,
             get_about,
             set_auto_update,
+            set_autostart,
+            ir_remotes,
+            ir_send,
+            ir_ac,
             update_check,
             update_install,
             restart_app
@@ -726,19 +1049,28 @@ fn main() {
             let handle = app.handle().clone();
             let config_path = find_config(&handle);
             // Hub::start precisa rodar dentro do runtime tokio do Tauri.
-            let (hub, load_error) = if config_path.is_file() {
-                match tauri::async_runtime::block_on(async { Hub::from_file(&config_path) }) {
-                    Ok(h) => (Some(Arc::new(h)), None),
-                    Err(e) => (None, Some(e.to_string())),
+            // Sem devices.json (ou com erro), o Hub começa vazio: a primeira
+            // sincronização com a conta preenche a lista sem reiniciar.
+            let (configs, mut load_error) = if config_path.is_file() {
+                match DeviceConfig::load(&config_path) {
+                    Ok(c) => (c, None),
+                    Err(e) => (Vec::new(), Some(e.to_string())),
                 }
             } else {
                 (
-                    None,
+                    Vec::new(),
                     Some(format!(
                         "devices.json não encontrado. Coloque-o em {}",
                         config_path.display()
                     )),
                 )
+            };
+            let hub = match tauri::async_runtime::block_on(async { Hub::start(configs) }) {
+                Ok(h) => Some(Arc::new(h)),
+                Err(e) => {
+                    load_error = Some(e.to_string());
+                    None
+                }
             };
 
             let tray = build_tray(&handle, hub.as_ref())?;
@@ -772,40 +1104,18 @@ fn main() {
                 });
             }
 
-            // Rotinas ficam ao lado do devices.json.
-            let routines_path = config_path.with_file_name("routines.json");
-            let (routine_file, routine_error) = match RoutineFile::load(&routines_path) {
-                Ok(f) => (f, None),
-                Err(e) => (
-                    RoutineFile::default(),
-                    Some(format!("routines.json com problema: {e}")),
-                ),
-            };
-            let load_error = load_error.or(routine_error);
-            let scheduler = hub.clone().map(|h| {
-                let s = tauri::async_runtime::block_on(async {
-                    Scheduler::start(h, routine_file.clone())
-                });
-                let mut runs = s.subscribe();
-                let app_h = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    while let Ok(run) = runs.recv().await {
-                        let _ = app_h.emit("routine-run", run);
-                    }
-                });
-                s
-            });
-
             app.manage(AppState {
                 hub,
                 config_path,
-                load_error,
-                routines_path,
-                scheduler,
-                routines_fallback: std::sync::Mutex::new(routine_file),
+                load_error: std::sync::Mutex::new(load_error),
                 qr: tokio::sync::Mutex::new(None),
                 sync_lock: tokio::sync::Mutex::new(()),
             });
+            // A janela começa escondida (tauri.conf.json); só aparece se não
+            // foi o Windows que abriu o app.
+            if !std::env::args().any(|a| a == START_MINIMIZED) {
+                show_main(&handle);
+            }
             spawn_account_sync(handle.clone());
             spawn_update_check(handle.clone());
             Ok(())

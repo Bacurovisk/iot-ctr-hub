@@ -3,12 +3,12 @@
 [![CI](https://github.com/Bacurovisk/iot-ctr-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Bacurovisk/iot-ctr-hub/actions/workflows/ci.yml)
 
 > **English:** Windows tray app (Rust + Tauri) that controls Tuya Wi‑Fi devices
-> (Smart Life / Tuya Smart) **over the local network**: on/off, live status and schedules.
+> (Smart Life / Tuya Smart) **over the local network**: on/off, live status, pet feeders and Smart Life scenes.
 > Sign in once with a QR code to fetch the device keys. Docs below are in Portuguese.
 
 App para Windows que controla aparelhos Wi‑Fi do **Smart Life** e do **Tuya Smart** pela
-**rede local**: liga/desliga, status ao vivo, rotinas e ícone na bandeja. A nuvem só é usada
-para buscar as chaves dos aparelhos.
+**rede local**: liga/desliga, status ao vivo, alimentador de pet e ícone na bandeja. A nuvem só
+é usada para buscar as chaves dos aparelhos e para as cenas do Smart Life.
 
 ## Instalar
 
@@ -23,29 +23,33 @@ Baixe o instalador em [Releases](https://github.com/Bacurovisk/iot-ctr-hub/relea
 2. Abra o IoT Ctr Hub, cole o código e clique em **Gerar QR code**.
 3. No celular, toque no leitor (canto superior direito da tela inicial), escaneie e confirme.
 
-Pronto: os aparelhos da conta aparecem no PC. A lista é conferida a cada 10 minutos, então
-aparelhos adicionados, renomeados ou removidos no celular também mudam no PC. Aparelhos novos
-são pareados pelo app do celular.
+Pronto: os aparelhos da conta aparecem no PC. A lista é conferida a cada 5 minutos (ou na hora
+pelo botão ⟳), então aparelhos adicionados, renomeados ou removidos no celular também mudam no
+PC, sem reiniciar. Aparelhos novos são pareados pelo app do celular. Para mudar a ordem da
+lista, use **Organizar lista** e arraste os cartões (ou use as setas).
 
 - **Só Smart Life e Tuya Smart funcionam.** Aparelhos em apps de marca própria precisam ser
   removidos de lá e pareados de novo no Smart Life.
 - O login usa o mesmo canal da integração da Tuya para o Home Assistant. Se um dia parar de
   funcionar, use **Conta > Conta de desenvolvedor** com um projeto gratuito em
   [platform.tuya.com](https://platform.tuya.com) (vincule a conta do app em
-  **Devices > Link App Account** e use o Access ID e o Access Secret).
+  **Devices > Link App Account** e use o Access ID e o Access Secret). Marque **Lembrar neste
+  PC** para o app buscar aparelhos novos sozinho e mostrar as cenas.
 
-## Rotinas
+## Cenas
 
-Aba **Rotinas > Nova rotina**: num horário, no nascer ou pôr do sol (informe a localização no
-fim da aba) ou desligar depois de X minutos ligado. Elas rodam enquanto o app estiver aberto,
-mesmo minimizado na bandeja.
+A aba **Cenas** mostra as cenas e automações criadas no app do celular: dá para executar uma
+cena e ativar ou pausar uma automação. Elas rodam na nuvem da Tuya, então não há conflito com o
+celular. Pelo login por QR a Tuya só mostra as cenas; as automações aparecem com a conta de
+desenvolvedor (com o serviço **Smart Home Scene Linkage** autorizado no projeto).
 
 ## Problemas comuns
 
 - **Aparelho offline**: o PC precisa estar na mesma rede. Fechar o app do celular às vezes ajuda.
 - **Nada aparece na busca**: libere o IoT Ctr Hub no Firewall do Windows (UDP 6666, 6667 e 7000).
 - Os dados ficam em `%APPDATA%\io.github.bacurovisk.iotctrhub\`. O `devices.json` e o
-  `conta-smartlife.json` têm as chaves e o login: não compartilhe.
+  `conta-smartlife.json` têm as chaves e o login (e o `cloud.json`, o Access Secret se você
+  pediu para lembrar): não compartilhe.
 
 ## Para desenvolvedores
 

@@ -461,10 +461,44 @@ impl SharingClient {
                 version: None,
                 port: None,
                 product_name: (!d.product_name.is_empty()).then_some(d.product_name),
+                category: (!d.category.is_empty()).then_some(d.category),
                 mapping,
             });
         }
         Ok(out)
+    }
+
+    /// Cenas "toque para executar" da conta (esta API não lista automações).
+    pub async fn scenes(&mut self) -> Result<Vec<crate::cloud::Scene>> {
+        let mut out = Vec::new();
+        for h in self.homes().await? {
+            let r = self
+                .request(
+                    "GET",
+                    "/v1.0/m/scene/ha/home/scenes",
+                    Some(json!({ "homeId": h.id })),
+                    None,
+                )
+                .await?;
+            out.extend(crate::cloud::parse_scenes(
+                &r,
+                &h.id,
+                crate::cloud::SceneKind::Scene,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Executa uma cena.
+    pub async fn trigger_scene(&mut self, home_id: &str, scene_id: &str) -> Result<()> {
+        self.request(
+            "POST",
+            "/v1.0/m/scene/ha/trigger",
+            None,
+            Some(json!({ "homeId": home_id, "sceneId": scene_id })),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Encerra o login na nuvem (o app do celular deixa de listar este acesso).
@@ -554,21 +588,7 @@ impl Account {
         {
             let _ = crate::cloud::fill_from_lan(&mut fresh, w).await;
         }
-        let fresh_ids: Vec<String> = fresh.iter().map(|d| d.id.clone()).collect();
-        let (mut merged, mut report) = crate::cloud::merge(existing, fresh);
-        // Lista vazia pode ser falha da nuvem; nesse caso não apaga nada.
-        if !fresh_ids.is_empty() {
-            let gone =
-                |d: &DeviceConfig| self.synced_ids.contains(&d.id) && !fresh_ids.contains(&d.id);
-            report.removed = merged
-                .iter()
-                .filter(|d| gone(d))
-                .map(|d| d.display_name().to_string())
-                .collect();
-            merged.retain(|d| !gone(d));
-            report.kept.retain(|n| !report.removed.contains(n));
-            self.synced_ids = fresh_ids;
-        }
+        let (merged, report) = crate::cloud::merge_tracked(existing, fresh, &mut self.synced_ids);
         if serde_json::to_string(&merged)? != before {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|source| Error::Io {

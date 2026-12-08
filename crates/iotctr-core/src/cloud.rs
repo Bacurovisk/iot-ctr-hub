@@ -209,22 +209,49 @@ impl TuyaCloud {
         query: &[(&str, String)],
         with_token: bool,
     ) -> Result<Value> {
+        self.call("GET", path, query, None, with_token).await
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+        with_token: bool,
+    ) -> Result<Value> {
         let pq = path_with_query(path, query);
         let t = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let token = with_token.then_some(self.token.as_str());
-        let sig = sign(&self.client_id, &self.secret, token, t, "GET", "", &pq);
+        let body_txt = body.map(Value::to_string).unwrap_or_default();
+        let sig = sign(
+            &self.client_id,
+            &self.secret,
+            token,
+            t,
+            method,
+            &body_txt,
+            &pq,
+        );
+        let m = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| Error::Cloud(format!("método HTTP inválido: {e}")))?;
         let mut req = self
             .http
-            .get(format!("{}{pq}", self.base))
+            .request(m, format!("{}{pq}", self.base))
             .header("client_id", &self.client_id)
             .header("sign", sig)
             .header("t", t.to_string())
             .header("sign_method", "HMAC-SHA256");
         if let Some(tok) = token {
             req = req.header("access_token", tok);
+        }
+        if body.is_some() {
+            req = req
+                .header("Content-Type", "application/json")
+                .body(body_txt);
         }
         let resp: Value = req
             .send()
@@ -334,11 +361,325 @@ impl TuyaCloud {
                 version: None,
                 port: None,
                 product_name: (!d.product_name.is_empty()).then_some(d.product_name),
+                category: (!d.category.is_empty()).then_some(d.category),
                 mapping,
             });
         }
         Ok(out)
     }
+}
+
+impl TuyaCloud {
+    /// Casas (ids) das contas de app vinculadas ao projeto.
+    pub async fn home_ids(&self) -> Result<Vec<String>> {
+        let mut uids: Vec<String> = self.devices().await?.into_iter().map(|d| d.uid).collect();
+        uids.retain(|u| !u.is_empty());
+        uids.sort();
+        uids.dedup();
+        let mut homes = Vec::new();
+        for uid in uids {
+            let r = self
+                .request(&format!("/v1.0/users/{uid}/homes"), &[], true)
+                .await?;
+            for h in r.as_array().into_iter().flatten() {
+                if let Some(id) = id_of(&h["home_id"])
+                    && !homes.contains(&id)
+                {
+                    homes.push(id);
+                }
+            }
+        }
+        Ok(homes)
+    }
+
+    /// Cenas ("toque para executar") e automações criadas no app do celular.
+    pub async fn scenes(&self) -> Result<Vec<Scene>> {
+        let mut out = Vec::new();
+        for home in self.home_ids().await? {
+            let r = self
+                .request(&format!("/v1.0/homes/{home}/scenes"), &[], true)
+                .await?;
+            out.extend(parse_scenes(&r, &home, SceneKind::Scene));
+            let r = self
+                .request(&format!("/v1.0/homes/{home}/automations"), &[], true)
+                .await?;
+            out.extend(parse_scenes(&r, &home, SceneKind::Automation));
+        }
+        Ok(out)
+    }
+
+    /// Executa uma cena "toque para executar".
+    pub async fn trigger_scene(&self, home_id: &str, scene_id: &str) -> Result<()> {
+        self.call(
+            "POST",
+            &format!("/v1.0/homes/{home_id}/scenes/{scene_id}/trigger"),
+            &[],
+            None,
+            true,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Ativa ou pausa uma automação.
+    pub async fn set_automation(&self, home_id: &str, id: &str, enabled: bool) -> Result<()> {
+        let action = if enabled { "enable" } else { "disable" };
+        self.call(
+            "PUT",
+            &format!("/v1.0/homes/{home_id}/automations/{id}/actions/{action}"),
+            &[],
+            None,
+            true,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+impl TuyaCloud {
+    /// Controles cadastrados num controle universal infravermelho (IR) e as teclas de cada um.
+    pub async fn ir_remotes(&self, infrared_id: &str) -> Result<Vec<IrRemote>> {
+        let r = self
+            .request(&format!("/v1.0/infrareds/{infrared_id}/remotes"), &[], true)
+            .await?;
+        let mut out = Vec::new();
+        for it in r.as_array().into_iter().flatten() {
+            let Some(remote_id) = id_of(&it["remote_id"]) else {
+                continue;
+            };
+            let category_id = id_of(&it["category_id"]).unwrap_or_default();
+            let air_conditioner = category_id == "5";
+            // Controles "DIY" (teclas aprendidas no app) só funcionam reenviando o
+            // código aprendido; os de marca usam as teclas padrão.
+            let learned = if air_conditioner {
+                Vec::new()
+            } else {
+                self.request(
+                    &format!("/v2.0/infrareds/{infrared_id}/remotes/{remote_id}/learning-codes"),
+                    &[],
+                    true,
+                )
+                .await
+                .map(|r| parse_learned(&r))
+                .unwrap_or_default()
+            };
+            let keys = if air_conditioner || !learned.is_empty() {
+                learned
+            } else {
+                match self
+                    .request(
+                        &format!("/v1.0/infrareds/{infrared_id}/remotes/{remote_id}/keys"),
+                        &[],
+                        true,
+                    )
+                    .await
+                {
+                    Ok(k) => parse_ir_keys(&k),
+                    Err(e) => {
+                        log::warn!("teclas do controle {remote_id}: {e}");
+                        Vec::new()
+                    }
+                }
+            };
+            out.push(IrRemote {
+                name: it["remote_name"].as_str().unwrap_or_default().to_string(),
+                remote_id,
+                category_id,
+                air_conditioner,
+                keys,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Aperta uma tecla de um controle (TV, TV box, ventilador...): reenvia o
+    /// código aprendido, se a tecla tiver um, ou manda a tecla padrão da marca.
+    pub async fn ir_send(
+        &self,
+        infrared_id: &str,
+        remote_id: &str,
+        category_id: &str,
+        key: &IrKey,
+    ) -> Result<()> {
+        let base = format!("/v2.0/infrareds/{infrared_id}/remotes/{remote_id}");
+        if let Some(code) = &key.code {
+            return self
+                .call(
+                    "POST",
+                    &format!("{base}/learning-codes"),
+                    &[],
+                    Some(&serde_json::json!({ "code": code })),
+                    true,
+                )
+                .await
+                .map(|_| ());
+        }
+        let body = serde_json::json!({
+            "category_id": category_id.parse::<i64>().unwrap_or_default(),
+            "key_id": key.key_id.unwrap_or_default(),
+            "key": key.key,
+        });
+        match self
+            .call("POST", &format!("{base}/command"), &[], Some(&body), true)
+            .await
+        {
+            Ok(_) => Ok(()),
+            // API antiga, para controles que a nova não aceita.
+            Err(e) => self
+                .call(
+                    "POST",
+                    &format!("/v1.0/infrareds/{infrared_id}/remotes/{remote_id}/command"),
+                    &[],
+                    Some(&serde_json::json!({ "key": key.key })),
+                    true,
+                )
+                .await
+                .map(|_| ())
+                .map_err(|_| e),
+        }
+    }
+
+    /// Manda um comando para um controle de ar-condicionado
+    /// (`code`: "power" 0/1, "temp" 16-30, "mode" 0-4, "wind" 0-3).
+    pub async fn ir_ac(
+        &self,
+        infrared_id: &str,
+        remote_id: &str,
+        code: &str,
+        value: i64,
+    ) -> Result<()> {
+        self.call(
+            "POST",
+            &format!("/v2.0/infrareds/{infrared_id}/air-conditioners/{remote_id}/command"),
+            &[],
+            Some(&serde_json::json!({ "code": code, "value": value })),
+            true,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+/// Um controle cadastrado no controle universal IR.
+#[derive(Debug, Clone, Serialize)]
+pub struct IrRemote {
+    pub remote_id: String,
+    pub name: String,
+    pub category_id: String,
+    /// Ar-condicionado usa comandos próprios (liga, temperatura...), não teclas.
+    pub air_conditioner: bool,
+    pub keys: Vec<IrKey>,
+}
+
+/// Uma tecla de um controle IR.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrKey {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub key_id: Option<i64>,
+    /// Código aprendido (controles DIY): é ele que é reenviado.
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+fn parse_ir_keys(r: &Value) -> Vec<IrKey> {
+    r["key_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| {
+            let key = k["key"].as_str()?.to_string();
+            let name = k["key_name"].as_str().unwrap_or(&key).to_string();
+            Some(IrKey {
+                key,
+                name,
+                key_id: k["key_id"].as_i64(),
+                code: None,
+            })
+        })
+        .collect()
+}
+
+/// Teclas aprendidas: lista com `key_name` e `code` (às vezes dentro de `codes`).
+fn parse_learned(r: &Value) -> Vec<IrKey> {
+    let list = match r {
+        Value::Array(a) => a.as_slice(),
+        _ => r["codes"].as_array().map(Vec::as_slice).unwrap_or_default(),
+    };
+    list.iter()
+        .filter_map(|k| {
+            let code = k["code"].as_str().filter(|c| !c.is_empty())?.to_string();
+            let name = k["key_name"]
+                .as_str()
+                .or(k["key"].as_str())
+                .unwrap_or("Tecla")
+                .to_string();
+            Some(IrKey {
+                key: k["key"].as_str().unwrap_or(&name).to_string(),
+                name,
+                key_id: k["key_id"].as_i64(),
+                code: Some(code),
+            })
+        })
+        .collect()
+}
+
+/// Tipo de regra do app do celular.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneKind {
+    /// "Toque para executar": roda quando alguém manda.
+    Scene,
+    /// Roda sozinha (horário, sensor, estado de aparelho...).
+    Automation,
+}
+
+/// Uma cena ou automação criada no app Smart Life / Tuya Smart.
+#[derive(Debug, Clone, Serialize)]
+pub struct Scene {
+    pub id: String,
+    pub home_id: String,
+    pub name: String,
+    pub kind: SceneKind,
+    pub enabled: bool,
+}
+
+/// Id que a nuvem às vezes manda como número, às vezes como texto.
+pub(crate) fn id_of(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Lê uma lista de cenas/automações aceitando os nomes de campo das duas APIs.
+pub(crate) fn parse_scenes(r: &Value, home_id: &str, kind: SceneKind) -> Vec<Scene> {
+    let list = match r {
+        Value::Array(a) => a.as_slice(),
+        _ => r["list"].as_array().map(Vec::as_slice).unwrap_or_default(),
+    };
+    list.iter()
+        .filter_map(|it| {
+            let id = ["scene_id", "automation_id", "sceneId", "id", "rule_id"]
+                .iter()
+                .find_map(|k| id_of(&it[*k]))?;
+            Some(Scene {
+                id,
+                home_id: home_id.to_string(),
+                name: it["name"].as_str().unwrap_or_default().to_string(),
+                kind,
+                enabled: match &it["enabled"] {
+                    Value::Bool(b) => *b,
+                    _ => it["status"]
+                        .as_str()
+                        .map(|s| s != "disable" && s != "0")
+                        .unwrap_or(true),
+                },
+            })
+        })
+        .collect()
 }
 
 /// Junta `status` e `functions` da resposta de especificações num mapa DP -> info.
@@ -417,6 +758,9 @@ pub fn merge(
                 if f.product_name.is_some() {
                     e.product_name = f.product_name;
                 }
+                if f.category.is_some() {
+                    e.category = f.category;
+                }
                 if !f.mapping.is_empty() {
                     e.mapping = f.mapping;
                 }
@@ -433,6 +777,30 @@ pub fn merge(
         .map(|d| d.display_name().to_string())
         .collect();
     (out, report)
+}
+
+/// Como [`merge`], mas também tira da lista os aparelhos que vieram desta
+/// conta antes (`synced_ids`) e sumiram dela agora (removidos no celular).
+/// Atualiza `synced_ids`. Lista vazia pode ser falha da nuvem: não apaga nada.
+pub fn merge_tracked(
+    existing: Vec<DeviceConfig>,
+    fresh: Vec<DeviceConfig>,
+    synced_ids: &mut Vec<String>,
+) -> (Vec<DeviceConfig>, MergeReport) {
+    let fresh_ids: Vec<String> = fresh.iter().map(|d| d.id.clone()).collect();
+    let (mut merged, mut report) = merge(existing, fresh);
+    if !fresh_ids.is_empty() {
+        let gone = |d: &DeviceConfig| synced_ids.contains(&d.id) && !fresh_ids.contains(&d.id);
+        report.removed = merged
+            .iter()
+            .filter(|d| gone(d))
+            .map(|d| d.display_name().to_string())
+            .collect();
+        merged.retain(|d| !gone(d));
+        report.kept.retain(|n| !report.removed.contains(n));
+        *synced_ids = fresh_ids;
+    }
+    (merged, report)
 }
 
 /// Grava a lista de aparelhos (formato compatível com o tinytuya).
@@ -527,6 +895,62 @@ mod tests {
         assert_eq!(m["14"].kind, "Enum");
     }
 
+    #[test]
+    fn ir_keys() {
+        let k = parse_ir_keys(&json!({"key_list": [
+            {"key": "Power", "key_id": 1, "key_name": "Liga", "standard_key": true},
+            {"key": "VolumeUp", "key_id": 2, "standard_key": true},
+            {"key_id": 3}
+        ]}));
+        assert_eq!(k.len(), 2);
+        assert_eq!((k[0].key.as_str(), k[0].name.as_str()), ("Power", "Liga"));
+        assert_eq!(k[1].name, "VolumeUp");
+        assert_eq!(k[0].key_id, Some(1));
+        let l = parse_learned(&json!([
+            {"key_name": "Nebula", "code": "abc123", "key": "k1", "id": 9},
+            {"key_name": "Vazio", "code": ""}
+        ]));
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            (l[0].name.as_str(), l[0].code.as_deref()),
+            ("Nebula", Some("abc123"))
+        );
+    }
+
+    #[test]
+    fn scenes_from_both_apis() {
+        let v1 = json!([{"scene_id": "s1", "name": "Boa noite", "enabled": true},
+                        {"automation_id": "a1", "name": "Pôr do sol", "enabled": false}]);
+        let s = parse_scenes(&v1, "h1", SceneKind::Scene);
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].id.as_str(), s[0].enabled), ("s1", true));
+        assert_eq!((s[1].id.as_str(), s[1].enabled), ("a1", false));
+        let ha = json!({"list": [{"id": 77, "name": "Sair", "status": "disable"}]});
+        let s = parse_scenes(&ha, "h1", SceneKind::Automation);
+        assert_eq!((s[0].id.as_str(), s[0].enabled), ("77", false));
+    }
+
+    #[test]
+    fn tracked_merge_removes_only_what_left_the_account() {
+        let mut synced = vec!["a".to_string(), "b".to_string()];
+        let (out, rep) = merge_tracked(
+            vec![
+                dev("a", "A", "k"),
+                dev("b", "B", "k"),
+                dev("z", "Manual", "k"),
+            ],
+            vec![dev("a", "A", "k")],
+            &mut synced,
+        );
+        assert_eq!(rep.removed, ["B"]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(synced, ["a"]);
+        // Lista vazia (falha da nuvem) não apaga nada.
+        let (out, rep) = merge_tracked(out, vec![], &mut synced);
+        assert_eq!(out.len(), 2);
+        assert!(rep.removed.is_empty());
+    }
+
     fn dev(id: &str, name: &str, key: &str) -> DeviceConfig {
         DeviceConfig {
             name: name.into(),
@@ -536,6 +960,7 @@ mod tests {
             version: None,
             port: None,
             product_name: None,
+            category: None,
             mapping: BTreeMap::new(),
         }
     }

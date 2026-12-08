@@ -10,11 +10,11 @@
   <header>
     <nav role="tablist">
       <button role="tab" id="tab-devices" aria-selected="true" aria-controls="view-devices">Dispositivos</button>
-      <button role="tab" id="tab-routines" aria-selected="false" aria-controls="view-routines">Rotinas</button>
+      <button role="tab" id="tab-scenes" aria-selected="false" aria-controls="view-scenes">Cenas</button>
     </nav>
     <div class="header-actions">
       <button id="open-import" title="Conta do Smart Life / Tuya Smart">Conta</button>
-      <button id="reload" class="icon" title="Atualizar tudo" aria-label="Atualizar tudo">⟳</button>
+      <button id="reload" class="icon" title="Atualizar e buscar aparelhos novos na conta" aria-label="Atualizar e buscar aparelhos novos">⟳</button>
     </div>
   </header>
 
@@ -26,8 +26,7 @@
 
   <section id="sync-banner" class="panel note" hidden>
     <p id="sync-text"></p>
-    <button id="sync-restart" class="primary">Reiniciar o app</button>
-    <button id="sync-later">Depois</button>
+    <button id="sync-later">OK</button>
   </section>
 
   <section id="error" class="panel" hidden>
@@ -39,26 +38,22 @@
 
   <!-- Dispositivos -->
   <div id="view-devices" role="tabpanel" aria-labelledby="tab-devices">
+    <div class="toolbar">
+      <button id="organize" aria-pressed="false" title="Arraste os cartões ou use as setas para mudar a ordem">Organizar lista</button>
+    </div>
     <main id="list" aria-live="polite"></main>
     <p id="empty" class="hint center" hidden>Nenhum dispositivo no devices.json.</p>
   </div>
 
-  <!-- Rotinas -->
-  <div id="view-routines" role="tabpanel" aria-labelledby="tab-routines" hidden>
+  <!-- Cenas e automações do app do celular -->
+  <div id="view-scenes" role="tabpanel" aria-labelledby="tab-scenes" hidden>
     <div class="toolbar">
-      <button id="new-routine" class="primary">+ Nova rotina</button>
+      <p class="hint grow">Cenas e automações do app <b>Smart Life</b> / <b>Tuya Smart</b>. Elas rodam na
+        nuvem da Tuya; para criar ou editar, use o app do celular.</p>
+      <button id="organize-scenes" aria-pressed="false" title="Arraste os cartões ou use as setas para mudar a ordem">Organizar</button>
     </div>
-    <main id="routines"></main>
-    <p id="routines-empty" class="hint center" hidden>Nenhuma rotina ainda. Crie uma para ligar ou desligar aparelhos sozinho.</p>
-    <details class="card location">
-      <summary>Localização (para nascer e pôr do sol)</summary>
-      <div class="loc-row">
-        <label>Latitude <input id="lat" type="number" step="0.0001" min="-90" max="90" placeholder="-23.5505"></label>
-        <label>Longitude <input id="lon" type="number" step="0.0001" min="-180" max="180" placeholder="-46.6333"></label>
-        <button id="save-loc">Salvar</button>
-      </div>
-      <p class="hint">Dica: no Google Maps, clique com o botão direito na sua casa e copie os números.</p>
-    </details>
+    <main id="scenes"></main>
+    <p id="scenes-empty" class="hint center" hidden></p>
   </div>
 
   <footer id="footer"></footer>
@@ -66,6 +61,10 @@
   <template id="card">
     <article class="card">
       <div class="row">
+        <div class="order" hidden>
+          <button type="button" class="up icon-sm" aria-label="Mover para cima">▲</button>
+          <button type="button" class="down icon-sm" aria-label="Mover para baixo">▼</button>
+        </div>
         <div class="info">
           <h2 class="name"></h2>
           <p class="meta"><span class="dot"></span><span class="state"></span><span class="product"></span></p>
@@ -75,6 +74,7 @@
           <span class="slider"></span>
         </label>
       </div>
+      <div class="controls" hidden></div>
       <details>
         <summary>Detalhes</summary>
         <table class="dps"></table>
@@ -82,75 +82,25 @@
     </article>
   </template>
 
-  <template id="routine-card">
-    <article class="card routine">
+  <template id="scene-card">
+    <article class="card scene">
       <div class="row">
+        <div class="order" hidden>
+          <button type="button" class="up icon-sm" aria-label="Mover para cima">▲</button>
+          <button type="button" class="down icon-sm" aria-label="Mover para baixo">▼</button>
+        </div>
         <div class="info">
           <h2 class="name"></h2>
-          <p class="desc"></p>
-          <p class="meta next"></p>
+          <p class="meta kind"></p>
         </div>
-        <label class="switch">
+        <button type="button" class="run primary" hidden>Executar</button>
+        <label class="switch" hidden>
           <input type="checkbox" role="switch">
           <span class="slider"></span>
         </label>
       </div>
-      <div class="actions">
-        <button class="run">Executar agora</button>
-        <button class="edit">Editar</button>
-        <button class="delete danger">Excluir</button>
-      </div>
     </article>
   </template>
-
-  <dialog id="editor">
-    <form method="dialog" id="routine-form">
-      <h2 id="editor-title">Nova rotina</h2>
-      <label>Nome <input name="name" required maxlength="60" placeholder="Desligar à noite"></label>
-
-      <label>Quando
-        <select name="type">
-          <option value="time">Num horário</option>
-          <option value="sun">No nascer ou pôr do sol</option>
-          <option value="on_for">Quando ficar ligado por um tempo</option>
-        </select>
-      </label>
-
-      <div data-for="time">
-        <label>Horário <input name="at" type="time" value="23:00"></label>
-      </div>
-      <div data-for="sun" class="grid2">
-        <label>Evento
-          <select name="event">
-            <option value="sunset">Pôr do sol</option>
-            <option value="sunrise">Nascer do sol</option>
-          </select>
-        </label>
-        <label>Minutos (negativo = antes) <input name="offset" type="number" value="0" step="5"></label>
-      </div>
-      <div data-for="on_for" class="grid2">
-        <label>Aparelho <select name="watch-device" class="device-select"></select></label>
-        <label>Minutos ligado <input name="minutes" type="number" min="1" value="30"></label>
-        <p class="hint span2">Depois desse tempo, o aparelho é desligado.</p>
-      </div>
-
-      <fieldset data-for="time sun" class="days">
-        <legend>Dias (nenhum marcado = todos)</legend>
-      </fieldset>
-
-      <fieldset data-for="time sun">
-        <legend>O que fazer</legend>
-        <div id="action-rows"></div>
-        <button type="button" id="add-action">+ Outro aparelho</button>
-      </fieldset>
-
-      <p id="form-error" class="error-text" role="alert"></p>
-      <div class="dialog-buttons">
-        <button type="button" id="cancel">Cancelar</button>
-        <button type="submit" class="primary" id="save-routine">Salvar</button>
-      </div>
-    </form>
-  </dialog>
 
   <dialog id="importer">
     <h2 id="importer-title">Conta</h2>
@@ -184,8 +134,8 @@
       <div id="qr-account" class="stack" hidden>
         <p>Conectado como <b id="acc-name"></b>.</p>
         <p class="hint" id="acc-sync"></p>
-        <p class="hint">A lista é conferida sozinha a cada 10 minutos: aparelhos adicionados, renomeados ou
-          removidos no celular aparecem aqui. Aparelhos novos são pareados pelo app do celular.
+        <p class="hint">A lista é conferida sozinha a cada 5 minutos (ou na hora pelo botão ⟳): aparelhos
+          adicionados, renomeados ou removidos no celular aparecem aqui, sem reiniciar. Aparelhos novos são pareados pelo app do celular.
           O controle continua pela rede local.</p>
         <div class="dialog-buttons">
           <button type="button" id="acc-logout" class="danger">Sair da conta</button>
@@ -203,8 +153,13 @@
           <select name="region" id="region"></select>
         </label>
         <label>Access ID / Client ID <input name="client_id" required autocomplete="off" spellcheck="false"></label>
-        <label>Access Secret / Client Secret <input name="secret" type="password" required autocomplete="off"></label>
-        <p class="hint">O Access Secret não é salvo. Os dois ficam na aba Overview do projeto.</p>
+        <label>Access Secret / Client Secret <input name="secret" type="password" autocomplete="off"></label>
+        <label class="inline"><input type="checkbox" name="remember" checked> Lembrar neste PC (busca aparelhos novos
+          sozinho e mostra as cenas)</label>
+        <p class="hint" id="secret-saved" hidden>Segredo salvo neste PC: pode deixar o campo vazio.
+          <button type="button" id="forget-secret" class="link">Esquecer</button></p>
+        <p class="hint">Os dois ficam na aba Overview do projeto. O segredo lembrado fica só na pasta de
+          configuração do seu usuário do Windows.</p>
         <div class="dialog-buttons">
           <button type="submit" class="primary" id="import-go">Buscar aparelhos</button>
         </div>
@@ -216,7 +171,9 @@
     <div class="about gate-hide">
       <span id="about-version"></span>
       <label class="inline"><input type="checkbox" id="auto-update"> Procurar atualizações ao abrir</label>
+      <label class="inline"><input type="checkbox" id="autostart"> Iniciar com o Windows (na bandeja)</label>
       <button type="button" id="check-update">Procurar agora</button>
+      <span id="update-status" aria-live="polite"></span>
     </div>
     <div class="dialog-buttons">
       <button type="button" id="import-cancel">Fechar</button>
@@ -226,7 +183,7 @@
 
   <script src="app.js"></script>
   <script src="import.js"></script>
-  <script src="routines.js"></script>
+  <script src="scenes.js"></script>
   <script src="updates.js"></script>
 </body>
 </html>

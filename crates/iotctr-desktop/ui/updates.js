@@ -30,25 +30,36 @@
       const a = await invoke("get_about");
       $("about-version").textContent = `Versão ${a.version}`;
       $("auto-update").checked = a.auto_update;
+      $("autostart").checked = a.autostart;
     } catch (_) {}
   }
 
   $("auto-update").addEventListener("change", (ev) =>
     invoke("set_auto_update", { on: ev.target.checked }).catch((e) => toast(String(e)))
   );
+  $("autostart").addEventListener("change", (ev) =>
+    invoke("set_autostart", { on: ev.target.checked }).catch((e) => {
+      ev.target.checked = !ev.target.checked;
+      $("update-status").textContent = String(e);
+    })
+  );
+  // O resultado aparece ao lado do botão: o aviso flutuante fica atrás da janela Conta.
   $("check-update").addEventListener("click", async () => {
     const btn = $("check-update");
+    const status = $("update-status");
     btn.disabled = true;
+    status.textContent = "Procurando...";
     try {
       const info = await invoke("update_check");
       if (info) {
+        status.textContent = "";
         $("importer").close();
         offer(info);
       } else {
-        toast("Você já está na versão mais nova.");
+        status.textContent = "Você já está na versão mais nova.";
       }
     } catch (e) {
-      toast(String(e));
+      status.textContent = String(e);
     } finally {
       btn.disabled = false;
     }
