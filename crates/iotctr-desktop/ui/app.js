@@ -293,6 +293,10 @@ function localLastMeal(dev) {
 // Histórico e programação vêm da nuvem (conta de desenvolvedor): o aparelho não
 // guarda o horário da última refeição e não manda a programação pela rede local.
 const feederCache = new Map(); // id -> { at, info, error, loading }
+// Falha de rede (e não uma recusa da nuvem): vale tentar de novo sozinho.
+const CLOUD_RETRY = 30 * 1000;
+const cloudDown = (msg) => String(msg).includes("sem conexão com a nuvem");
+const feederDown = (c) => !!c && [c.error, ...(c.info?.errors || [])].some((m) => m && cloudDown(m));
 async function refreshFeeder(dev, force = false) {
   const c = feederCache.get(dev.id);
   if (c && (c.loading || (!force && Date.now() - c.at < 5 * 60 * 1000))) return;
@@ -304,6 +308,12 @@ async function refreshFeeder(dev, force = false) {
     entry = { at: Date.now(), error: String(e) };
   }
   feederCache.set(dev.id, entry);
+  if (feederDown(entry)) {
+    setTimeout(() => {
+      const now = window.hub.devices.find((d) => d.id === dev.id);
+      if (now && feederCache.get(dev.id) === entry) refreshFeeder(now, true);
+    }, CLOUD_RETRY);
+  }
   const latest = window.hub.devices.find((d) => d.id === dev.id);
   if (latest) render(latest);
 }
@@ -366,24 +376,28 @@ function render(dev) {
     list.appendChild(card);
   }
   card.classList.toggle("online", dev.connected);
-  card.classList.toggle("offline", !dev.connected);
+  // Queda curta: o app já está reconectando, então os controles continuam valendo.
+  const up = dev.connected || dev.reconnecting;
+  card.classList.toggle("reconnecting", dev.reconnecting);
+  card.classList.toggle("offline", !up);
   card.querySelector(".name").textContent = dev.name;
   card.classList.toggle("off", dev.switchable && dev.on !== true);
   // O alimentador mostra o histórico da nuvem mesmo sem conexão local.
-  card.querySelector(".extra").textContent = dev.connected ? plugMetrics(dev) || feederStatus(dev) : feederStatus(dev);
+  card.querySelector(".extra").textContent = up ? plugMetrics(dev) || feederStatus(dev) : feederStatus(dev);
 
   const sw = card.querySelector(".switch");
   sw.hidden = !dev.switchable;
   const input = sw.querySelector("input");
   input.setAttribute("aria-label", `Liga/desliga ${dev.name}`);
   if (!card.classList.contains("busy")) input.checked = dev.on === true;
-  input.disabled = !dev.connected;
-  card.querySelector(".state").textContent = !dev.connected
+  input.disabled = !up;
+  card.querySelector(".state").textContent = !up
     ? "offline"
+    : dev.reconnecting ? "reconectando"
     : dev.on === true ? "ligado" : dev.on === false ? "desligado" : "online";
 
   const box = card.querySelector(".controls");
-  const controls = irControls(dev, box) || (dev.connected ? feederControls(dev, box) : null);
+  const controls = irControls(dev, box) || (up ? feederControls(dev, box) : null);
   box.hidden = !controls;
   // Não recria enquanto o usuário mexe nos controles.
   if (controls && !box.contains(document.activeElement) && !box.querySelector(".ir details"))
@@ -402,6 +416,11 @@ function render(dev) {
     ...(dev.product ? [row("Modelo", dev.product)] : []),
     ...(dev.category ? [row("Categoria", dev.category)] : []),
     row("ID", dev.id),
+    ...(!dev.connected && dev.failure ? [row("Sem conexão", dev.failure)] : []),
+    ...(dev.drops ? [
+      row("Quedas desde que o app abriu", dev.drops),
+      row("Última queda", `${whenText(new Date(dev.last_drop_ms))}: ${dev.last_drop_reason}`),
+    ] : []),
     ...(() => {
       const c = feederCache.get(dev.id);
       if (c?.error) return [row("Nuvem", c.error)];
@@ -519,6 +538,7 @@ const reload = document.getElementById("reload");
 reload.addEventListener("click", async () => {
   reload.disabled = true;
   for (const id of cards.keys()) invoke("refresh", { id }).catch(() => {});
+  for (const [id, c] of feederCache) if (feederDown(c) && !c.loading) feederCache.delete(id);
   try {
     const rep = await invoke("sync_now");
     const parts = [];
@@ -540,4 +560,6 @@ document.getElementById("open-folder").addEventListener("click", () =>
 listen("device-update", (e) => render(e.payload));
 listen("devices-reload", () => load());
 window.hub.toast = toast;
+window.hub.cloudDown = cloudDown;
+window.hub.CLOUD_RETRY = CLOUD_RETRY;
 load();

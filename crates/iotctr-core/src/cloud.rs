@@ -168,6 +168,31 @@ pub struct CloudDevice {
     pub sub: bool,
 }
 
+/// Transforma uma falha de rede em texto com o motivo real. O `Display` do
+/// reqwest só diz "error sending request for url"; a causa fica nas fontes.
+pub(crate) fn net_err(e: reqwest::Error) -> Error {
+    let mut chain = Vec::new();
+    let mut src = std::error::Error::source(&e);
+    while let Some(s) = src {
+        chain.push(s.to_string());
+        src = s.source();
+    }
+    let all = chain.join(": ").to_lowercase();
+    let hint = if e.is_timeout() {
+        "o servidor demorou demais para responder"
+    } else if all.contains("dns") {
+        "não consegui achar o endereço do servidor (DNS)"
+    } else if all.contains("certificate") || all.contains("tls") {
+        "falha na conexão segura (TLS); antivírus ou relógio do PC podem causar isso"
+    } else if e.is_connect() {
+        "não consegui conectar ao servidor"
+    } else {
+        "a conexão foi interrompida"
+    };
+    let detail = chain.pop().map(|c| format!(" [{c}]")).unwrap_or_default();
+    Error::Cloud(format!("sem conexão com a nuvem Tuya: {hint}{detail}"))
+}
+
 impl TuyaCloud {
     /// Entra na nuvem com as credenciais do projeto.
     pub async fn connect(region: Region, client_id: &str, secret: &str) -> Result<TuyaCloud> {
@@ -184,6 +209,7 @@ impl TuyaCloud {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(8))
             .build()
             .map_err(|e| Error::Cloud(format!("não consegui criar o cliente HTTP: {e}")))?;
         let mut c = TuyaCloud {
@@ -253,10 +279,18 @@ impl TuyaCloud {
                 .header("Content-Type", "application/json")
                 .body(body_txt);
         }
-        let resp: Value = req
-            .send()
-            .await
-            .map_err(|e| Error::Cloud(format!("sem conexão com a nuvem Tuya: {e}")))?
+        // Se nem conectou, o comando não chegou lá: repetir uma vez é seguro.
+        let again = req.try_clone();
+        let sent = match (req.send().await, again) {
+            (Err(e), Some(again)) if e.is_connect() => {
+                log::warn!("{}; tentando de novo", net_err(e));
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                again.send().await
+            }
+            (r, _) => r,
+        };
+        let resp: Value = sent
+            .map_err(net_err)?
             .json()
             .await
             .map_err(|e| Error::Cloud(format!("resposta inválida da nuvem Tuya: {e}")))?;

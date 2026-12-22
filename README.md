@@ -31,7 +31,7 @@ configurações: iniciar com o Windows (abre direto na bandeja), mostrar ou esco
 **Detalhes** dos cartões e as atualizações.
 
 - **Bolinha**: verde ligado (ou online, para aparelhos sem liga/desliga), cinza desligado,
-  vermelha offline. Tomadas com medição mostram corrente, potência e tensão ao lado.
+  amarela reconectando (queda de menos de 30 segundos), vermelha offline. Tomadas com medição mostram corrente, potência e tensão ao lado.
 
 - **Alimentador de pet**: o cartão tem **Servir** (com o número de porções) e mostra a última
   refeição, a próxima programada e a bateria. Aparelhos sem liga/desliga não mostram o botão.
@@ -59,6 +59,7 @@ desenvolvedor. Use **Organizar** para mudar a ordem (fica salva neste PC).
 ## Problemas comuns
 
 - **Aparelho offline**: o PC precisa estar na mesma rede. Fechar o app do celular às vezes ajuda.
+  Em Detalhes aparecem o motivo e o número de quedas desde que o app abriu.
 - **Nada aparece na busca**: libere o IoT Ctr Hub no Firewall do Windows (UDP 6666, 6667 e 7000).
 - Os dados ficam em `%APPDATA%\io.github.bacurovisk.iotctrhub\`. O `devices.json` e o
   `conta-smartlife.json` têm as chaves e o login (e o `cloud.json`, o Access Secret se você

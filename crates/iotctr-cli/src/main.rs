@@ -96,7 +96,11 @@ fn on_off(v: Option<bool>) -> &'static str {
 }
 
 fn print_snapshot(hub: &Hub, s: &DeviceSnapshot) {
-    let conn = if s.connected { "online" } else { "OFFLINE" };
+    let conn = match (s.connected, s.reconnecting) {
+        (true, _) => "online",
+        (_, true) => "reconectando",
+        _ => "OFFLINE",
+    };
     println!("{}  [{}]  {}", s.name, conn, on_off(s.is_on()));
     let cfg = hub.config(&s.id).ok();
     for (dp, v) in &s.dps {
@@ -330,7 +334,11 @@ async fn main() -> Result<()> {
                         }
                         match ev {
                             HubEvent::Connected { name, .. } => println!("[{name}] conectado"),
-                            HubEvent::Disconnected { name, .. } => println!("[{name}] desconectado, tentando reconectar..."),
+                            HubEvent::Disconnected { name, .. } => println!("[{name}] offline, ainda tentando reconectar..."),
+                            HubEvent::LinkChanged { id, name } => {
+                                let why = hub.device(&id).ok().and_then(|s| s.failure);
+                                println!("[{name}] sem conexão: {}", why.as_deref().unwrap_or("motivo desconhecido"));
+                            }
                             HubEvent::Changed { id, name, changes } => {
                                 let cfg = hub.config(&id).ok();
                                 let parts: Vec<String> = changes.iter().map(|(dp, v)| {

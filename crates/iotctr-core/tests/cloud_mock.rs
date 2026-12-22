@@ -135,3 +135,36 @@ async fn explains_permission_error() {
         .to_string();
     assert!(err.contains("IoT Core"), "{err}");
 }
+
+/// Sem servidor, o erro diz o motivo real, e não só "error sending request".
+#[tokio::test]
+async fn network_failure_shows_the_cause() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    drop(l);
+    let e = TuyaCloud::connect_url(&base, ID, SECRET)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("sem conexão com a nuvem Tuya"), "{e}");
+    assert!(e.contains("não consegui conectar"), "{e}");
+    assert!(e.contains('['), "{e}");
+    println!("{e}");
+}
+
+/// Se o servidor volta em seguida, a segunda tentativa resolve sozinha.
+#[tokio::test]
+async fn retries_once_when_it_could_not_connect() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    drop(l);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        server(TcpListener::bind(addr).await.unwrap(), true, tx).await;
+    });
+    TuyaCloud::connect_url(&format!("http://{addr}"), ID, SECRET)
+        .await
+        .unwrap();
+}

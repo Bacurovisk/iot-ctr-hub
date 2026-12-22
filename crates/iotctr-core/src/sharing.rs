@@ -28,7 +28,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-use crate::{DeviceConfig, DpInfo, Error, Result, cloud::MergeReport};
+use crate::{
+    DeviceConfig, DpInfo, Error, Result,
+    cloud::{MergeReport, net_err},
+};
 
 /// Cliente registrado pela Tuya para o login por QR (o mesmo do Home Assistant).
 pub const CLIENT_ID: &str = "HA_3y9q4ak7g4ephrvke";
@@ -103,12 +106,9 @@ fn http_client() -> Result<reqwest::Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| Error::Cloud(format!("não consegui criar o cliente HTTP: {e}")))
-}
-
-fn net_err(e: reqwest::Error) -> Error {
-    Error::Cloud(format!("sem conexão com a nuvem Tuya: {e}"))
 }
 
 fn bad_resp(e: impl std::fmt::Display) -> Error {

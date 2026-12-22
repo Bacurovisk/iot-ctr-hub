@@ -3,18 +3,25 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use rustuya::tokio::{Device, Discovery, Event, Version};
+use rustuya::tokio::{Device, Discovery, Event, LinkFailure, Version};
 use serde_json::{Map, Value};
 use tokio::{sync::broadcast, task::AbortHandle, time::Instant};
 
 use crate::{DeviceConfig, Error, Result, config::find_index, payload::extract_dps};
+
+/// Quanto tempo uma conexão caída conta como "reconectando" antes de virar offline.
+const RECONNECT_GRACE: Duration = Duration::from_secs(30);
 
 /// Algo que aconteceu com um dispositivo.
 #[derive(Debug, Clone)]
 pub enum HubEvent {
     /// Conexão estabelecida (ou restabelecida).
     Connected { id: String, name: String },
-    /// Conexão perdida; o Hub tenta reconectar sozinho.
+    /// A conexão caiu (o Hub já está reconectando) ou mudou o motivo de ela
+    /// não subir. Os detalhes estão no [`DeviceSnapshot`].
+    LinkChanged { id: String, name: String },
+    /// A conexão caiu e não voltou dentro da tolerância: o aparelho está
+    /// offline. O Hub continua tentando.
     Disconnected { id: String, name: String },
     /// Um ou mais DPs mudaram. `changes` traz só o que mudou.
     Changed {
@@ -28,6 +35,7 @@ impl HubEvent {
     pub fn id(&self) -> &str {
         match self {
             HubEvent::Connected { id, .. }
+            | HubEvent::LinkChanged { id, .. }
             | HubEvent::Disconnected { id, .. }
             | HubEvent::Changed { id, .. } => id,
         }
@@ -40,6 +48,14 @@ pub struct DeviceSnapshot {
     pub id: String,
     pub name: String,
     pub connected: bool,
+    /// Caiu há pouco e o Hub está reconectando; ainda não conta como offline.
+    pub reconnecting: bool,
+    /// Por que não há conexão agora, se já se sabe.
+    pub failure: Option<String>,
+    /// Quantas vezes a conexão caiu desde que o Hub começou.
+    pub drops: u32,
+    /// Quando e por que foi a última queda.
+    pub last_drop: Option<(SystemTime, String)>,
     /// Últimos valores conhecidos de cada DP.
     pub dps: Map<String, Value>,
     /// Quando o último status chegou.
@@ -59,6 +75,9 @@ impl DeviceSnapshot {
 struct State {
     name: String,
     connected: bool,
+    reconnecting: bool,
+    drops: u32,
+    last_drop: Option<(SystemTime, String)>,
     dps: Map<String, Value>,
     last_update: Option<SystemTime>,
 }
@@ -79,6 +98,7 @@ pub struct Hub {
     entries: RwLock<Vec<Arc<Entry>>>,
     disco: Discovery,
     events: broadcast::Sender<HubEvent>,
+    grace: Duration,
 }
 
 impl Hub {
@@ -86,12 +106,19 @@ impl Hub {
     /// segundo plano (use [`wait_ready`](Self::wait_ready) para esperar).
     /// Dispositivos sem IP ou versão no arquivo são achados pela descoberta na rede.
     pub fn start(configs: Vec<DeviceConfig>) -> Result<Hub> {
+        Self::start_with_grace(configs, RECONNECT_GRACE)
+    }
+
+    /// Como [`start`](Self::start), escolhendo por quanto tempo uma queda conta
+    /// como "reconectando" antes de virar offline.
+    pub fn start_with_grace(configs: Vec<DeviceConfig>, grace: Duration) -> Result<Hub> {
         let disco = Discovery::new()?;
         let (events, _) = broadcast::channel(256);
         let hub = Hub {
             entries: RwLock::new(Vec::with_capacity(configs.len())),
             disco,
             events,
+            grace,
         };
         let entries = configs
             .into_iter()
@@ -121,6 +148,7 @@ impl Hub {
             cfg.id.clone(),
             state.clone(),
             self.events.clone(),
+            self.grace,
         ))
         .abort_handle();
         Ok(Entry {
@@ -344,11 +372,16 @@ impl Entry {
     }
 
     fn snapshot(&self) -> DeviceSnapshot {
+        let failure = link_failure(&self.dev);
         let s = self.state.read().unwrap();
         DeviceSnapshot {
             id: self.cfg.id.clone(),
             name: self.cfg.display_name().to_string(),
             connected: s.connected,
+            reconnecting: s.reconnecting,
+            failure: failure.filter(|_| !s.connected),
+            drops: s.drops,
+            last_drop: s.last_drop.clone(),
             dps: s.dps.clone(),
             last_update: s.last_update,
             switch_dp: self.cfg.switch_dp(),
@@ -370,13 +403,39 @@ fn merge(state: &mut State, dps: Map<String, Value>) -> Map<String, Value> {
     changes
 }
 
+/// Por que a conexão está fora do ar, em texto para o usuário.
+fn link_failure(dev: &Device) -> Option<String> {
+    if dev.watch_error().borrow().is_some() {
+        return Some("chave ou versão do protocolo não confere".into());
+    }
+    let why = (*dev.watch_failure().borrow())?;
+    Some(match why {
+        LinkFailure::NotLocated => "não encontrado na rede local".into(),
+        LinkFailure::DialTimeout => "não respondeu à tentativa de conexão".into(),
+        LinkFailure::HandshakeTimeout => "aceitou a conexão, mas não respondeu".into(),
+        LinkFailure::Silent => "parou de responder".into(),
+        LinkFailure::Closed => "a conexão foi encerrada pelo aparelho ou pela rede".into(),
+        LinkFailure::Protocol => "resposta inválida do aparelho".into(),
+        LinkFailure::Dial(_) => match why.as_str() {
+            "refused" => "recusou a conexão".into(),
+            "unreachable" => "a rede não alcança o aparelho".into(),
+            _ => format!("falha ao conectar ({why})"),
+        },
+        _ => why.to_string(),
+    })
+}
+
 async fn run_device(
     dev: Device,
     id: String,
     state: Arc<RwLock<State>>,
     events: broadcast::Sender<HubEvent>,
+    grace: Duration,
 ) {
     let mut conn = dev.watch_connected();
+    let mut failure = dev.watch_failure();
+    // Quando a queda atual deixa de ser "reconectando" e vira offline.
+    let mut offline_at: Option<Instant> = None;
     let mut frames = dev.listener();
     let mut was_connected = false;
     let name_of = |s: &Arc<RwLock<State>>| s.read().unwrap().name.clone();
@@ -386,7 +445,19 @@ async fn run_device(
         let connected = *conn.borrow_and_update();
         if connected != was_connected {
             was_connected = connected;
-            state.write().unwrap().connected = connected;
+            failure.borrow_and_update();
+            {
+                let mut s = state.write().unwrap();
+                s.connected = connected;
+                s.reconnecting = !connected;
+                if !connected {
+                    let why = link_failure(&dev).unwrap_or_else(|| "motivo desconhecido".into());
+                    log::info!("{}: conexão caiu: {why}", s.name);
+                    s.drops += 1;
+                    s.last_drop = Some((SystemTime::now(), why));
+                }
+            }
+            offline_at = (!connected).then(|| Instant::now() + grace);
             let ev = if connected {
                 // Ao (re)conectar, pede o status completo.
                 let _ = dev.query().await;
@@ -395,7 +466,7 @@ async fn run_device(
                     name: name.clone(),
                 }
             } else {
-                HubEvent::Disconnected {
+                HubEvent::LinkChanged {
                     id: id.clone(),
                     name: name.clone(),
                 }
@@ -405,6 +476,20 @@ async fn run_device(
 
         tokio::select! {
             r = conn.changed() => if r.is_err() { break },
+            r = failure.changed() => {
+                if r.is_err() { break }
+                if !was_connected {
+                    let _ = events.send(HubEvent::LinkChanged { id: id.clone(), name: name.clone() });
+                }
+            }
+            _ = tokio::time::sleep_until(offline_at.unwrap_or_else(Instant::now)), if offline_at.is_some() => {
+                offline_at = None;
+                // Se voltou neste instante, o começo do laço trata como reconexão.
+                if !*conn.borrow() {
+                    state.write().unwrap().reconnecting = false;
+                    let _ = events.send(HubEvent::Disconnected { id: id.clone(), name: name.clone() });
+                }
+            }
             ev = frames.recv() => match ev {
                 Some(Event::Frame(m)) => {
                     if let Some(dps) = extract_dps(&m.payload) {
@@ -420,7 +505,9 @@ async fn run_device(
             },
         }
     }
-    state.write().unwrap().connected = false;
+    let mut s = state.write().unwrap();
+    s.connected = false;
+    s.reconnecting = false;
 }
 
 #[cfg(test)]

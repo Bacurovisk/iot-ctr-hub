@@ -1,6 +1,6 @@
 :root {
   --bg: #f4f6fa; --card: #fff; --text: #111827; --muted: #6b7280;
-  --accent: #2563eb; --off: #cbd5e1; --ok: #16a34a; --bad: #dc2626; --border: #e5e7eb;
+  --accent: #2563eb; --off: #cbd5e1; --ok: #16a34a; --bad: #dc2626; --warn: #d97706; --border: #e5e7eb;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -10,7 +10,7 @@
 body { margin: 0; font: 15px/1.4 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
 header { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 8px; }
 h1 { font-size: 20px; margin: 0; font-weight: 600; }
-main { padding: 8px 14px 14px; display: grid; gap: 10px; }
+main { padding: 8px 14px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; transition: opacity .2s; }
 .card.offline { opacity: .6; }
 .card.busy .switch { pointer-events: none; opacity: .6; }
@@ -21,9 +21,10 @@ h2 { font-size: 16px; margin: 0 0 2px; font-weight: 600; overflow: hidden; text-
 .meta .extra { overflow: hidden; text-overflow: ellipsis; }
 .extra::before { content: "·"; margin-right: 6px; }
 .extra:empty::before { content: none; }
-/* Bolinha: verde ligado (ou online, se não tem liga/desliga), cinza desligado, vermelha offline */
+/* Bolinha: verde ligado (ou online, se não tem liga/desliga), cinza desligado, amarela reconectando, vermelha offline */
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; }
 .card.online .dot { background: var(--ok); }
+.card.reconnecting .dot { background: var(--warn); }
 .card.online.off .dot { background: var(--muted); }
 .switch { position: relative; width: 52px; height: 30px; flex: none; cursor: pointer; }
 .switch input { opacity: 0; width: 0; height: 0; }
@@ -36,7 +37,8 @@ details { margin-top: 8px; font-size: 13px; color: var(--muted); }
 summary { cursor: pointer; user-select: none; }
 .dps { width: 100%; margin-top: 6px; border-collapse: collapse; }
 .dps td { padding: 3px 0; border-top: 1px solid var(--border); }
-.dps td:last-child { text-align: right; color: var(--text); font-family: Consolas, monospace; }
+.dps td:first-child { padding-right: 12px; }
+.dps td:last-child { text-align: right; overflow-wrap: anywhere; color: var(--text); font-family: Consolas, monospace; }
 button { font: inherit; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button.icon { font-size: 18px; width: 36px; height: 36px; padding: 0; }

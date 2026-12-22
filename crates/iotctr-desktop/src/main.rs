@@ -784,6 +784,14 @@ struct DeviceView {
     id: String,
     name: String,
     connected: bool,
+    /// Caiu há pouco: a interface mostra "reconectando" em vez de offline.
+    reconnecting: bool,
+    /// Por que não há conexão agora.
+    failure: Option<String>,
+    /// Quedas desde que o app abriu, e a última delas.
+    drops: u32,
+    last_drop_ms: Option<u64>,
+    last_drop_reason: Option<String>,
     on: Option<bool>,
     /// Tem liga/desliga principal? Se não, a interface não mostra o botão.
     switchable: bool,
@@ -809,6 +817,14 @@ fn view(hub: &Hub, s: &DeviceSnapshot) -> DeviceView {
         id: s.id.clone(),
         name: s.name.clone(),
         connected: s.connected,
+        reconnecting: s.reconnecting,
+        failure: s.failure.clone(),
+        drops: s.drops,
+        last_drop_ms: s.last_drop.as_ref().and_then(|(at, _)| {
+            let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(since.as_millis() as u64)
+        }),
+        last_drop_reason: s.last_drop.as_ref().map(|(_, why)| why.clone()),
         on: if switchable { s.is_on() } else { None },
         switchable,
         category: cfg.as_ref().and_then(|c| c.category.clone()),
@@ -972,7 +988,10 @@ fn update_tray(tray: &TrayIcon, hub: &Hub) {
         .filter(|d| d.is_on() == Some(true))
         .map(|d| d.name.as_str())
         .collect();
-    let offline = devs.iter().filter(|d| !d.connected).count();
+    let offline = devs
+        .iter()
+        .filter(|d| !d.connected && !d.reconnecting)
+        .count();
     let mut tip = if on.is_empty() {
         "IoT Ctr Hub: tudo desligado".to_string()
     } else {
@@ -1061,6 +1080,13 @@ const START_MINIMIZED: &str = "--minimized";
 
 fn main() {
     tauri::Builder::default()
+        // Precisa ser o primeiro plugin. Abrir o app de novo só mostra a janela
+        // da cópia que já roda: duas cópias disputariam a conexão dos aparelhos.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == START_MINIMIZED) {
+                show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_autostart::Builder::new()

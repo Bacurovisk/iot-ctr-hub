@@ -173,3 +173,54 @@ async fn hub_controls_fake_device() {
 
     hub.shutdown().await;
 }
+
+/// Uma queda curta aparece como "reconectando", com motivo e contagem; só vira
+/// offline se passar da tolerância.
+#[tokio::test]
+async fn short_drop_is_reconnecting_before_offline() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (_press, press_rx) = mpsc::channel(4);
+    let device = tokio::spawn(fake_device(listener, press_rx));
+    let cfg = DeviceConfig::parse(&format!(
+        r#"[{{"name": "Ração", "id": "{ID}", "key": "0123456789abcdef",
+             "ip": "127.0.0.1", "port": {port}, "version": "3.3"}}]"#
+    ))
+    .unwrap();
+    let hub = Hub::start_with_grace(cfg, Duration::from_secs(3)).unwrap();
+    hub.wait_device(ID, Duration::from_secs(5)).await.unwrap();
+    let mut events = hub.subscribe();
+
+    // Derruba o aparelho: a porta fecha e ninguém atende.
+    device.abort();
+    let next = async |events: &mut tokio::sync::broadcast::Receiver<HubEvent>| {
+        tokio::time::timeout(Duration::from_secs(6), events.recv())
+            .await
+            .expect("evento não chegou")
+            .unwrap()
+    };
+    assert!(matches!(
+        next(&mut events).await,
+        HubEvent::LinkChanged { .. }
+    ));
+    let s = hub.device(ID).unwrap();
+    assert!(!s.connected && s.reconnecting);
+    assert_eq!(s.drops, 1);
+    assert!(s.last_drop.unwrap().1.contains("encerrada"));
+
+    // Passou da tolerância: agora sim, offline, com o motivo atual.
+    while !matches!(next(&mut events).await, HubEvent::Disconnected { .. }) {}
+    let s = hub.device(ID).unwrap();
+    assert!(!s.connected && !s.reconnecting);
+    assert!(s.failure.is_some());
+
+    // O aparelho volta: online de novo, sem contar outra queda.
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let (_press, press_rx) = mpsc::channel(4);
+    tokio::spawn(fake_device(listener, press_rx));
+    while !matches!(next(&mut events).await, HubEvent::Connected { .. }) {}
+    let s = hub.device(ID).unwrap();
+    assert!(s.connected && !s.reconnecting && s.failure.is_none());
+    assert_eq!(s.drops, 1);
+    hub.shutdown().await;
+}

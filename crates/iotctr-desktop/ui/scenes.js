@@ -7,6 +7,7 @@
   const empty = document.getElementById("scenes-empty");
   const tpl = document.getElementById("scene-card");
   let loading = false;
+  let retry = null;
 
   // ---- Ordem (guardada só neste PC) ----
   const ORDER_KEY = "iotctr.sceneOrder";
@@ -116,6 +117,7 @@
   window.loadScenes = async () => {
     if (loading) return;
     loading = true;
+    clearTimeout(retry);
     empty.hidden = false;
     empty.textContent = "Carregando as cenas da conta...";
     try {
@@ -145,6 +147,12 @@
       list.replaceChildren();
       empty.hidden = false;
       empty.textContent = `Não consegui carregar as cenas: ${e}`;
+      if (window.hub.cloudDown(e)) {
+        empty.textContent += ". Tentando de novo sozinho...";
+        retry = setTimeout(() => {
+          if (!document.getElementById("view-scenes").hidden) window.loadScenes();
+        }, window.hub.CLOUD_RETRY);
+      }
     } finally {
       loading = false;
     }
