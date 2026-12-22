@@ -1,0 +1,21 @@
+name: Acessibilidade
+description: Uma barreira que dificulta ou impede o uso do app (accessibility barrier)
+title: "[Acessibilidade] "
+body:
+  - type: textarea
+    id: barreira
+    attributes:
+      label: O que você tentou fazer e o que atrapalhou?
+      description: You can write in English too.
+    validations:
+      required: true
+  - type: input
+    id: tecnologia
+    attributes:
+      label: Tecnologia assistiva ou ajuste usado, se houver
+      placeholder: NVDA, Narrador, Lupa, só teclado, alto contraste...
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do IoT Ctr Hub e do Windows
+      placeholder: 0.6.3, Windows 11

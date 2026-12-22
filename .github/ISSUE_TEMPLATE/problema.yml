@@ -1,0 +1,57 @@
+name: Problema
+description: Algo não funciona como deveria (bug report)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Não anexe** `devices.json`, `conta-smartlife.json` nem `cloud.json`, e esconda IDs, códigos e chaves nos prints: esta página é pública.
+        You can write in English too.
+  - type: textarea
+    id: descricao
+    attributes:
+      label: O que aconteceu?
+      description: Diga também o que você esperava. Se apareceu uma mensagem de erro, copie o texto.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Como reproduzir
+      placeholder: |
+        1. Abrir o app
+        2. Clicar em...
+    validations:
+      required: true
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do IoT Ctr Hub
+      description: Aparece na engrenagem (⚙), em Atualizações.
+      placeholder: 0.6.3
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Sistema
+      options:
+        - Windows 11
+        - Windows 10
+        - Outro (só linha de comando)
+    validations:
+      required: true
+  - type: dropdown
+    id: conta
+    attributes:
+      label: Como você entrou na conta
+      options:
+        - QR code
+        - Conta de desenvolvedor
+        - Arquivo devices.json próprio
+        - Não se aplica
+  - type: textarea
+    id: aparelho
+    attributes:
+      label: Aparelho
+      description: Se o problema é com um aparelho, informe o modelo, a categoria e o que aparece em Detalhes (sem o ID).

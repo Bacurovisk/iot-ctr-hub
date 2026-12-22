@@ -1,0 +1,20 @@
+name: Sugestão ou aparelho novo
+description: Uma ideia para o app ou suporte a outro aparelho (feature request)
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: necessidade
+    attributes:
+      label: O que você quer fazer?
+      description: Conte a situação em que isso ajudaria. You can write in English too.
+    validations:
+      required: true
+  - type: textarea
+    id: ideia
+    attributes:
+      label: Como você imagina que funcione?
+  - type: textarea
+    id: aparelho
+    attributes:
+      label: Aparelho
+      description: Para um aparelho específico, informe o modelo, a categoria e os códigos (DPs) que aparecem em Detalhes. Não inclua o ID nem chaves.
