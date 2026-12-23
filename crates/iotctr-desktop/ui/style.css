@@ -13,14 +13,19 @@ h1 { font-size: 20px; margin: 0; font-weight: 600; }
 main { padding: 8px 14px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; transition: opacity .2s; }
 .card.offline { opacity: .6; }
+/* Alimentador sem conexão não fica apagado: é um aviso, a ração depende dele */
+.card.feeder.offline { opacity: 1; }
+.card.feeder.offline .state { color: var(--bad); }
 .card.busy .switch { pointer-events: none; opacity: .6; }
 .row { display: flex; align-items: center; gap: 12px; }
 .info { flex: 1; min-width: 0; }
 h2 { font-size: 16px; margin: 0 0 2px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { margin: 0; color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; white-space: nowrap; min-width: 0; }
-.meta .extra { overflow: hidden; text-overflow: ellipsis; }
+.meta:has(> .extra) { align-items: baseline; }
+.meta .extra { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
 .extra::before { content: "·"; margin-right: 6px; }
 .extra:empty::before { content: none; }
+.note { margin: 2px 0 0; font-size: 13px; }
 /* Bolinha: verde ligado (ou online, se não tem liga/desliga), cinza desligado, amarela reconectando, vermelha offline */
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; }
 .card.online .dot { background: var(--ok); }

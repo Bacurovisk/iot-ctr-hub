@@ -35,6 +35,9 @@ configurações: iniciar com o Windows (abre direto na bandeja), mostrar ou esco
 
 - **Alimentador de pet**: o cartão tem **Servir** (com o número de porções) e mostra a última
   refeição, a próxima programada e a bateria. Aparelhos sem liga/desliga não mostram o botão.
+  Conectado, ele aparece como **pronto** ou **servindo**; numa queda longa, como **sem conexão**
+  e há quanto tempo. Pilhas fracas, falta de ração e ração presa viram aviso quando a Tuya informa
+  o significado do código de falha do modelo.
 - **Controle universal (IR)**: **Mostrar controles** lista os controles cadastrados no celular
   e as teclas de cada um, inclusive as aprendidas. Precisa da conta de desenvolvedor (abaixo)
   com o serviço **IR Control Hub Open Service** autorizado.
@@ -59,7 +62,8 @@ desenvolvedor. Use **Organizar** para mudar a ordem (fica salva neste PC).
 ## Problemas comuns
 
 - **Aparelho offline**: o PC precisa estar na mesma rede. Fechar o app do celular às vezes ajuda.
-  Em Detalhes aparecem o motivo e o número de quedas desde que o app abriu.
+  Em Detalhes aparecem as últimas quedas, com hora, duração e erro. O histórico completo fica em
+  `%APPDATA%\io.github.bacurovisk.iotctrhub\quedas.json` (sem chaves nem senhas).
 - **Nada aparece na busca**: libere o IoT Ctr Hub no Firewall do Windows (UDP 6666, 6667 e 7000).
 - Os dados ficam em `%APPDATA%\io.github.bacurovisk.iotctrhub\`. O `devices.json` e o
   `conta-smartlife.json` têm as chaves e o login (e o `cloud.json`, o Access Secret se você

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use iotctr_core::{DeviceConfig, Hub, HubEvent};
+use iotctr_core::{DeviceConfig, Hub, HubEvent, HubOptions};
 use rustuya_core::{CommandType, crypto::TuyaCipher, frame};
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -187,7 +187,12 @@ async fn short_drop_is_reconnecting_before_offline() {
              "ip": "127.0.0.1", "port": {port}, "version": "3.3"}}]"#
     ))
     .unwrap();
-    let hub = Hub::start_with_grace(cfg, Duration::from_secs(3)).unwrap();
+    iotctr_core::capture_socket_errors();
+    let options = HubOptions {
+        grace: Duration::from_secs(3),
+        drop_log: None,
+    };
+    let hub = Hub::start_with(cfg, options).unwrap();
     hub.wait_device(ID, Duration::from_secs(5)).await.unwrap();
     let mut events = hub.subscribe();
 
@@ -206,7 +211,11 @@ async fn short_drop_is_reconnecting_before_offline() {
     let s = hub.device(ID).unwrap();
     assert!(!s.connected && s.reconnecting);
     assert_eq!(s.drops, 1);
-    assert!(s.last_drop.unwrap().1.contains("encerrada"));
+    let h = hub.drop_history(ID, 5);
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].back_ms, None);
+    assert!(h[0].error.is_some(), "{h:?}");
+    assert!(!h[0].after_sleep);
 
     // Passou da tolerância: agora sim, offline, com o motivo atual.
     while !matches!(next(&mut events).await, HubEvent::Disconnected { .. }) {}
@@ -222,5 +231,7 @@ async fn short_drop_is_reconnecting_before_offline() {
     let s = hub.device(ID).unwrap();
     assert!(s.connected && !s.reconnecting && s.failure.is_none());
     assert_eq!(s.drops, 1);
+    let h = hub.drop_history(ID, 5);
+    assert!(h[0].back_ms.unwrap() >= h[0].at_ms + 3000, "{h:?}");
     hub.shutdown().await;
 }

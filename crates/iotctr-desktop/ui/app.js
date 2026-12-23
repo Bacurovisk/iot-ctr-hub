@@ -327,11 +327,61 @@ function watchFeeding(dev) {
   if (prev !== null && st !== prev && st !== "feeding") setTimeout(() => refreshFeeder(dev, true), 8000);
 }
 
+const isFeeder = (dev) => dev.category === "cwwsq" || !!dpByCode(dev, "manual_feed") || !!dpByCode(dev, "feed_state");
+
+/** Há quanto tempo o aparelho está sem conexão; vazio se o app não viu a queda. */
+function downFor(dev) {
+  const h = dev.history[0];
+  if (!dev.drops || !h || h.back_ms) return "";
+  const min = Math.floor((Date.now() - h.at_ms) / 60000);
+  if (min < 1) return " há menos de 1 min";
+  return min < 60 ? ` há ${min} min` : ` há ${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+/**
+ * Estado do alimentador. "standby" e "done" (feed_state) só dizem que ele não está
+ * servindo, então nunca aparecem no lugar de uma falha de conexão.
+ */
+function feederState(dev) {
+  if (!dev.connected) return dev.reconnecting ? "reconectando" : `sem conexão${downFor(dev)}`;
+  const st = dpByCode(dev, "feed_state")?.value;
+  return st === "feeding" ? "servindo" : st === "standby" || st === "done" ? "pronto" : "online";
+}
+
+// Avisos com significado conhecido. "pet_food_done" fica de fora: não está claro se é falha.
+const FAULTS = {
+  battery_low: "pilhas fracas",
+  pet_food_shortages: "ração acabando",
+  pet_food_run_out: "ração acabou",
+  pet_food_jam: "ração presa",
+};
+
+/**
+ * Avisos do alimentador. Cada bit do "fault" segue a ordem dos nomes que a Tuya manda na
+ * especificação do modelo; sem essa lista não dá para saber o que o número quer dizer.
+ */
+function feederFaults(dev) {
+  const d = dpByCode(dev, "fault");
+  const labels = d?.values?.label;
+  if (!dev.connected || !Array.isArray(labels) || !Number.isInteger(d.value)) return [];
+  return labels.filter((_, i) => (d.value >> i) & 1).map((l) => FAULTS[l]).filter(Boolean);
+}
+
+/** Linha extra do cartão do alimentador: avisos ou, sem conexão, o que se sabe da programação. */
+function feederNote(dev) {
+  if (!isFeeder(dev)) return "";
+  if (!dev.connected && !dev.reconnecting)
+    return "A programação fica gravada no aparelho. Sem conexão, o app não sabe se ele serviu.";
+  const f = feederFaults(dev).join(", ");
+  return f && `Aviso: ${f}`;
+}
+
 function feederStatus(dev) {
-  if (!dpByCode(dev, "manual_feed") && !dpByCode(dev, "feed_state") && dev.category !== "cwwsq") return "";
+  if (!isFeeder(dev)) return "";
+  const up = dev.connected || dev.reconnecting;
   const bits = [];
   const bat = dpByCode(dev, "battery_percentage");
-  if (bat && Number.isFinite(bat.value)) bits.push(`bateria ${bat.value}%`);
+  if (up && bat && Number.isFinite(bat.value)) bits.push(`bateria ${bat.value}%`);
   // Rede local primeiro; a nuvem só se o aparelho não mandar esses dados.
   let last = localLastMeal(dev);
   let plan = localPlan(dev);
@@ -342,10 +392,24 @@ function feederStatus(dev) {
     if (!last && info?.last_ms) last = { ms: info.last_ms, n: info.last_portions };
     if (!plan) plan = info?.meal_plan;
   }
-  if (last) bits.push(`última ${whenText(new Date(last.ms))}`);
+  if (last) bits.push(`última ${up ? "" : "conhecida "}${whenText(new Date(last.ms))}`);
   const next = nextMeal(plan);
-  if (next) bits.push(`próxima ${whenText(next)}`);
-  return bits.join(" · ");
+  if (up && next) bits.push(`próxima ${whenText(next)}`);
+  // Espaço fixo dentro de cada item: a linha só quebra entre um e outro.
+  return bits.map((b) => b.replaceAll(" ", "\u00a0")).join(" · ");
+}
+
+const dropWhen = (ms) =>
+  new Date(ms).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+/** Uma linha do histórico: quanto durou, por quê e o erro exato do sistema. */
+function dropText(h, ongoing) {
+  const s = Math.round((h.back_ms - h.at_ms) / 1000);
+  const took = h.back_ms
+    ? `voltou em ${s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`}`
+    : ongoing ? "ainda sem conexão" : "app fechado antes de voltar";
+  const sleep = h.after_sleep ? " (o PC tinha acabado de voltar da suspensão)" : "";
+  return `${took}: ${h.reason}${sleep}${h.error ? ` [${h.error}]` : ""}`;
 }
 
 async function send(dev, dp, value, el, okMsg) {
@@ -380,6 +444,7 @@ function render(dev) {
   const up = dev.connected || dev.reconnecting;
   card.classList.toggle("reconnecting", dev.reconnecting);
   card.classList.toggle("offline", !up);
+  card.classList.toggle("feeder", isFeeder(dev));
   card.querySelector(".name").textContent = dev.name;
   card.classList.toggle("off", dev.switchable && dev.on !== true);
   // O alimentador mostra o histórico da nuvem mesmo sem conexão local.
@@ -391,8 +456,12 @@ function render(dev) {
   input.setAttribute("aria-label", `Liga/desliga ${dev.name}`);
   if (!card.classList.contains("busy")) input.checked = dev.on === true;
   input.disabled = !up;
-  card.querySelector(".state").textContent = !up
-    ? "offline"
+  const note = card.querySelector(".note");
+  note.textContent = feederNote(dev);
+  note.hidden = !note.textContent;
+  card.querySelector(".state").textContent = isFeeder(dev)
+    ? feederState(dev)
+    : !up ? "offline"
     : dev.reconnecting ? "reconectando"
     : dev.on === true ? "ligado" : dev.on === false ? "desligado" : "online";
 
@@ -417,10 +486,8 @@ function render(dev) {
     ...(dev.category ? [row("Categoria", dev.category)] : []),
     row("ID", dev.id),
     ...(!dev.connected && dev.failure ? [row("Sem conexão", dev.failure)] : []),
-    ...(dev.drops ? [
-      row("Quedas desde que o app abriu", dev.drops),
-      row("Última queda", `${whenText(new Date(dev.last_drop_ms))}: ${dev.last_drop_reason}`),
-    ] : []),
+    ...(dev.drops ? [row("Quedas desde que o app abriu", dev.drops)] : []),
+    ...dev.history.map((h, i) => row(`Queda de ${dropWhen(h.at_ms)}`, dropText(h, i === 0 && !dev.connected))),
     ...(() => {
       const c = feederCache.get(dev.id);
       if (c?.error) return [row("Nuvem", c.error)];
@@ -434,6 +501,11 @@ function render(dev) {
       .map((d) => row(d.code ? `${d.code} (DP ${d.dp})` : `DP ${d.dp}`, fmt(d.value)))
   );
 }
+
+// O "há N min" do alimentador anda mesmo sem evento novo.
+setInterval(() => {
+  for (const d of window.hub.devices) if (isFeeder(d) && !d.connected) render(d);
+}, 30 * 1000);
 
 async function setPower(id, on, card) {
   card.classList.add("busy");
@@ -557,7 +629,11 @@ document.getElementById("open-folder").addEventListener("click", () =>
   invoke("open_config_folder").catch((e) => toast(`Erro: ${e}`))
 );
 
-listen("device-update", (e) => render(e.payload));
+listen("device-update", (e) => {
+  const i = window.hub.devices.findIndex((d) => d.id === e.payload.id);
+  if (i >= 0) window.hub.devices[i] = e.payload; // quem redesenha depois usa o estado atual
+  render(e.payload);
+});
 listen("devices-reload", () => load());
 window.hub.toast = toast;
 window.hub.cloudDown = cloudDown;

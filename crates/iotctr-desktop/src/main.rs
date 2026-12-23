@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use iotctr_core::{
-    DeviceConfig, DeviceSnapshot, Hub,
+    DeviceConfig, DeviceSnapshot, Hub, HubOptions,
     cloud::{MergeReport, Scene},
     sharing::{Account, LoginPoll, QrLogin, SharingClient},
 };
@@ -788,10 +788,10 @@ struct DeviceView {
     reconnecting: bool,
     /// Por que não há conexão agora.
     failure: Option<String>,
-    /// Quedas desde que o app abriu, e a última delas.
+    /// Quedas desde que o app abriu.
     drops: u32,
-    last_drop_ms: Option<u64>,
-    last_drop_reason: Option<String>,
+    /// As últimas quedas, inclusive de antes de o app abrir.
+    history: Vec<iotctr_core::DropRecord>,
     on: Option<bool>,
     /// Tem liga/desliga principal? Se não, a interface não mostra o botão.
     switchable: bool,
@@ -820,11 +820,7 @@ fn view(hub: &Hub, s: &DeviceSnapshot) -> DeviceView {
         reconnecting: s.reconnecting,
         failure: s.failure.clone(),
         drops: s.drops,
-        last_drop_ms: s.last_drop.as_ref().and_then(|(at, _)| {
-            let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
-            Some(since.as_millis() as u64)
-        }),
-        last_drop_reason: s.last_drop.as_ref().map(|(_, why)| why.clone()),
+        history: hub.drop_history(&s.id, 5),
         on: if switchable { s.is_on() } else { None },
         switchable,
         category: cfg.as_ref().and_then(|c| c.category.clone()),
@@ -1144,13 +1140,23 @@ fn main() {
                     )),
                 )
             };
-            let hub = match tauri::async_runtime::block_on(async { Hub::start(configs) }) {
-                Ok(h) => Some(Arc::new(h)),
-                Err(e) => {
-                    load_error = Some(e.to_string());
-                    None
-                }
+            iotctr_core::capture_socket_errors();
+            let options = HubOptions {
+                drop_log: handle
+                    .path()
+                    .app_config_dir()
+                    .ok()
+                    .map(|d| d.join("quedas.json")),
+                ..HubOptions::default()
             };
+            let hub =
+                match tauri::async_runtime::block_on(async { Hub::start_with(configs, options) }) {
+                    Ok(h) => Some(Arc::new(h)),
+                    Err(e) => {
+                        load_error = Some(e.to_string());
+                        None
+                    }
+                };
 
             let tray = build_tray(&handle, hub.as_ref())?;
 

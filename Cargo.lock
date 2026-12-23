@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "iotctr-cli"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "iotctr-core"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "iotctr-desktop"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "chrono",
  "iotctr-core",

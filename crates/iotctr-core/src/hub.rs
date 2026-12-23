@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::{Arc, RwLock},
     time::{Duration, SystemTime},
 };
@@ -7,10 +8,33 @@ use rustuya::tokio::{Device, Discovery, Event, LinkFailure, Version};
 use serde_json::{Map, Value};
 use tokio::{sync::broadcast, task::AbortHandle, time::Instant};
 
-use crate::{DeviceConfig, Error, Result, config::find_index, payload::extract_dps};
+use crate::{
+    DeviceConfig, DropRecord, Error, Result,
+    config::find_index,
+    drops::{DropLog, TICK},
+    payload::extract_dps,
+};
 
 /// Quanto tempo uma conexão caída conta como "reconectando" antes de virar offline.
 const RECONNECT_GRACE: Duration = Duration::from_secs(30);
+
+/// Ajustes do [`Hub`].
+#[derive(Debug, Clone)]
+pub struct HubOptions {
+    /// Por quanto tempo uma queda conta como "reconectando" antes de virar offline.
+    pub grace: Duration,
+    /// Onde guardar o histórico de quedas. Sem caminho, fica só na memória.
+    pub drop_log: Option<PathBuf>,
+}
+
+impl Default for HubOptions {
+    fn default() -> Self {
+        HubOptions {
+            grace: RECONNECT_GRACE,
+            drop_log: None,
+        }
+    }
+}
 
 /// Algo que aconteceu com um dispositivo.
 #[derive(Debug, Clone)]
@@ -54,8 +78,6 @@ pub struct DeviceSnapshot {
     pub failure: Option<String>,
     /// Quantas vezes a conexão caiu desde que o Hub começou.
     pub drops: u32,
-    /// Quando e por que foi a última queda.
-    pub last_drop: Option<(SystemTime, String)>,
     /// Últimos valores conhecidos de cada DP.
     pub dps: Map<String, Value>,
     /// Quando o último status chegou.
@@ -77,7 +99,6 @@ struct State {
     connected: bool,
     reconnecting: bool,
     drops: u32,
-    last_drop: Option<(SystemTime, String)>,
     dps: Map<String, Value>,
     last_update: Option<SystemTime>,
 }
@@ -99,6 +120,7 @@ pub struct Hub {
     disco: Discovery,
     events: broadcast::Sender<HubEvent>,
     grace: Duration,
+    drop_log: Arc<DropLog>,
 }
 
 impl Hub {
@@ -106,20 +128,29 @@ impl Hub {
     /// segundo plano (use [`wait_ready`](Self::wait_ready) para esperar).
     /// Dispositivos sem IP ou versão no arquivo são achados pela descoberta na rede.
     pub fn start(configs: Vec<DeviceConfig>) -> Result<Hub> {
-        Self::start_with_grace(configs, RECONNECT_GRACE)
+        Self::start_with(configs, HubOptions::default())
     }
 
-    /// Como [`start`](Self::start), escolhendo por quanto tempo uma queda conta
-    /// como "reconectando" antes de virar offline.
-    pub fn start_with_grace(configs: Vec<DeviceConfig>, grace: Duration) -> Result<Hub> {
+    /// Como [`start`](Self::start), com ajustes.
+    pub fn start_with(configs: Vec<DeviceConfig>, options: HubOptions) -> Result<Hub> {
         let disco = Discovery::new()?;
         let (events, _) = broadcast::channel(256);
         let hub = Hub {
             entries: RwLock::new(Vec::with_capacity(configs.len())),
             disco,
             events,
-            grace,
+            grace: options.grace,
+            drop_log: Arc::new(DropLog::open(options.drop_log)),
         };
+        // Percebe quando o PC volta da suspensão. Termina junto com o Hub.
+        let log = Arc::downgrade(&hub.drop_log);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(TICK).await;
+                let Some(log) = log.upgrade() else { break };
+                log.tick(SystemTime::now());
+            }
+        });
         let entries = configs
             .into_iter()
             .map(|cfg| hub.spawn_entry(cfg).map(Arc::new))
@@ -149,6 +180,7 @@ impl Hub {
             state.clone(),
             self.events.clone(),
             self.grace,
+            self.drop_log.clone(),
         ))
         .abort_handle();
         Ok(Entry {
@@ -259,6 +291,12 @@ impl Hub {
     /// Estado de um dispositivo (por nome, parte do nome ou id).
     pub fn device(&self, query: &str) -> Result<DeviceSnapshot> {
         Ok(self.entry(query)?.snapshot())
+    }
+
+    /// Últimas quedas de um dispositivo (pelo id), da mais nova para a mais
+    /// antiga, inclusive as de antes de o app abrir.
+    pub fn drop_history(&self, id: &str, max: usize) -> Vec<DropRecord> {
+        self.drop_log.of(id, max)
     }
 
     /// Configuração de um dispositivo.
@@ -381,7 +419,6 @@ impl Entry {
             reconnecting: s.reconnecting,
             failure: failure.filter(|_| !s.connected),
             drops: s.drops,
-            last_drop: s.last_drop.clone(),
             dps: s.dps.clone(),
             last_update: s.last_update,
             switch_dp: self.cfg.switch_dp(),
@@ -431,11 +468,14 @@ async fn run_device(
     state: Arc<RwLock<State>>,
     events: broadcast::Sender<HubEvent>,
     grace: Duration,
+    drop_log: Arc<DropLog>,
 ) {
     let mut conn = dev.watch_connected();
     let mut failure = dev.watch_failure();
     // Quando a queda atual deixa de ser "reconectando" e vira offline.
     let mut offline_at: Option<Instant> = None;
+    // A queda em andamento, para anotar no histórico quando voltou.
+    let mut open_drop: Option<u64> = None;
     let mut frames = dev.listener();
     let mut was_connected = false;
     let name_of = |s: &Arc<RwLock<State>>| s.read().unwrap().name.clone();
@@ -451,11 +491,16 @@ async fn run_device(
                 s.connected = connected;
                 s.reconnecting = !connected;
                 if !connected {
-                    let why = link_failure(&dev).unwrap_or_else(|| "motivo desconhecido".into());
-                    log::info!("{}: conexão caiu: {why}", s.name);
                     s.drops += 1;
-                    s.last_drop = Some((SystemTime::now(), why));
                 }
+            }
+            if connected {
+                if let Some(at) = open_drop.take() {
+                    drop_log.back(&id, at);
+                }
+            } else {
+                let why = link_failure(&dev).unwrap_or_else(|| "motivo desconhecido".into());
+                open_drop = Some(drop_log.dropped(&id, &name, why));
             }
             offline_at = (!connected).then(|| Instant::now() + grace);
             let ev = if connected {

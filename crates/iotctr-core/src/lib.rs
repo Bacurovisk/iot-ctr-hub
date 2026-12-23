@@ -18,6 +18,7 @@
 
 pub mod cloud;
 mod config;
+mod drops;
 mod error;
 mod hub;
 mod payload;
@@ -25,8 +26,9 @@ pub mod routines;
 pub mod sharing;
 
 pub use config::{DeviceConfig, DpInfo};
+pub use drops::{DropRecord, capture_socket_errors};
 pub use error::{Error, Result};
-pub use hub::{DeviceSnapshot, Hub, HubEvent};
+pub use hub::{DeviceSnapshot, Hub, HubEvent, HubOptions};
 pub use payload::extract_dps;
 pub use routines::{RoutineFile, Scheduler};
 pub use rustuya::tokio::{DeviceInfo, Discovery};
