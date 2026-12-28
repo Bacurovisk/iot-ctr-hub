@@ -118,6 +118,14 @@ impl DropLog {
             .collect()
     }
 
+    /// Apaga tudo, no disco e na memória. Se o disco falhar, nada é apagado.
+    pub(crate) fn clear(&self) -> std::io::Result<()> {
+        let mut all = self.records.lock().unwrap();
+        self.write(&[])?;
+        all.clear();
+        Ok(())
+    }
+
     /// Chamado a cada [`TICK`]; um salto no relógio mostra que o PC dormiu.
     pub(crate) fn tick(&self, now: SystemTime) {
         let mut a = self.awake.lock().unwrap();
@@ -133,20 +141,23 @@ impl DropLog {
         gap(a.last_tick, now) > SLEEP_GAP || a.woke_at.is_some_and(|t| gap(t, now) < AFTER_SLEEP)
     }
 
-    /// Grava num arquivo temporário e troca, para nunca deixar um JSON pela metade.
     fn save(&self, all: &[DropRecord]) {
-        let Some(path) = &self.path else { return };
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_string_pretty(all)?)?;
-            std::fs::rename(&tmp, path)
-        };
-        if let Err(e) = write() {
+        if let Err(e) = self.write(all) {
             log::warn!("não consegui gravar o histórico de quedas: {e}");
         }
+    }
+
+    /// Grava num arquivo temporário e troca, para nunca deixar um JSON pela metade.
+    fn write(&self, all: &[DropRecord]) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(all)?)?;
+        std::fs::rename(&tmp, path)
     }
 }
 
@@ -241,6 +252,32 @@ mod tests {
         std::fs::write(&path, "{quebrado").unwrap();
         assert!(DropLog::open(Some(path.clone())).of("a", 5).is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn clear_empties_memory_and_disk() {
+        let dir = std::env::temp_dir().join(format!("iotctr-limpar-{}", std::process::id()));
+        let path = dir.join("quedas.json");
+        let log = DropLog::open(Some(path.clone()));
+        let at = log.dropped("a", "Ração", "antiga".into());
+        log.dropped("b", "Tomada", "antiga".into());
+        log.clear().unwrap();
+        assert!(log.of("a", 5).is_empty() && log.of("b", 5).is_empty());
+        assert!(DropLog::open(Some(path.clone())).of("a", 5).is_empty());
+
+        // A volta de uma queda apagada e a queda seguinte não trazem nada de volta.
+        log.back("a", at);
+        log.dropped("a", "Ração", "nova".into());
+        let got = DropLog::open(Some(path.clone())).of("a", 5);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].reason, "nova");
+
+        // Sem conseguir gravar, avisa e mantém o histórico.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(log.clear().is_err());
+        assert_eq!(log.of("a", 5).len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

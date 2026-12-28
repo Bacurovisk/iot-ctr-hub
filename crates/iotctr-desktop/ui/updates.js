@@ -1,4 +1,4 @@
-// Configurações (engrenagem): atualizações, iniciar com o Windows e "Detalhes" nos cartões.
+// Configurações (engrenagem): atualizações, iniciar com o Windows, "Detalhes" nos cartões e histórico de quedas.
 // Também o aviso de versão nova vinda do GitHub Releases.
 (() => {
   const { invoke } = window.__TAURI__.core;
@@ -78,8 +78,40 @@
   });
   applyDetails();
 
+  // Limpar o histórico de quedas: pede confirmação ali mesmo, porque não tem volta.
+  const askClear = (on) => {
+    $("drops-ask").hidden = on;
+    $("drops-confirm").hidden = !on;
+  };
+  $("clear-drops").addEventListener("click", () => {
+    $("drops-status").textContent = "";
+    askClear(true);
+    $("clear-drops-no").focus();
+  });
+  $("clear-drops-no").addEventListener("click", () => {
+    askClear(false);
+    $("clear-drops").focus();
+  });
+  $("clear-drops-yes").addEventListener("click", async () => {
+    const btn = $("clear-drops-yes");
+    btn.disabled = true;
+    let msg = "Histórico limpo.";
+    try {
+      await invoke("clear_drop_history");
+      window.hub.load().catch(() => {});
+    } catch (e) {
+      msg = String(e);
+    }
+    btn.disabled = false;
+    askClear(false);
+    $("drops-status").textContent = msg;
+    $("clear-drops").focus();
+  });
+
   $("open-settings").addEventListener("click", () => {
     $("update-status").textContent = "";
+    $("drops-status").textContent = "";
+    askClear(false);
     $("show-details").checked = localStorage.getItem(DETAILS_KEY) !== "0";
     loadAbout();
     $("settings").showModal();

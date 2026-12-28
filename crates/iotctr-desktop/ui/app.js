@@ -486,7 +486,7 @@ function render(dev) {
     ...(dev.category ? [row("Categoria", dev.category)] : []),
     row("ID", dev.id),
     ...(!dev.connected && dev.failure ? [row("Sem conexão", dev.failure)] : []),
-    ...(dev.drops ? [row("Quedas desde que o app abriu", dev.drops)] : []),
+    ...(dev.drops ? [row("Quedas (desde que o app abriu ou o histórico foi limpo)", dev.drops)] : []),
     ...dev.history.map((h, i) => row(`Queda de ${dropWhen(h.at_ms)}`, dropText(h, i === 0 && !dev.connected))),
     ...(() => {
       const c = feederCache.get(dev.id);
@@ -636,6 +636,7 @@ listen("device-update", (e) => {
 });
 listen("devices-reload", () => load());
 window.hub.toast = toast;
+window.hub.load = load;
 window.hub.cloudDown = cloudDown;
 window.hub.CLOUD_RETRY = CLOUD_RETRY;
 load();

@@ -76,7 +76,8 @@ pub struct DeviceSnapshot {
     pub reconnecting: bool,
     /// Por que não há conexão agora, se já se sabe.
     pub failure: Option<String>,
-    /// Quantas vezes a conexão caiu desde que o Hub começou.
+    /// Quantas vezes a conexão caiu desde que o Hub começou, ou desde
+    /// [`Hub::clear_drop_history`].
     pub drops: u32,
     /// Últimos valores conhecidos de cada DP.
     pub dps: Map<String, Value>,
@@ -297,6 +298,15 @@ impl Hub {
     /// antiga, inclusive as de antes de o app abrir.
     pub fn drop_history(&self, id: &str, max: usize) -> Vec<DropRecord> {
         self.drop_log.of(id, max)
+    }
+
+    /// Apaga o histórico de quedas de todos os dispositivos e zera a contagem.
+    pub fn clear_drop_history(&self) -> std::io::Result<()> {
+        self.drop_log.clear()?;
+        for e in self.list() {
+            e.state.write().unwrap().drops = 0;
+        }
+        Ok(())
     }
 
     /// Configuração de um dispositivo.

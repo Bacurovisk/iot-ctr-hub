@@ -233,5 +233,10 @@ async fn short_drop_is_reconnecting_before_offline() {
     assert_eq!(s.drops, 1);
     let h = hub.drop_history(ID, 5);
     assert!(h[0].back_ms.unwrap() >= h[0].at_ms + 3000, "{h:?}");
+
+    hub.clear_drop_history().unwrap();
+    assert!(hub.drop_history(ID, 5).is_empty());
+    let s = hub.device(ID).unwrap();
+    assert!(s.connected && s.drops == 0);
     hub.shutdown().await;
 }

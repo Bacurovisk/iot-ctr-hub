@@ -410,6 +410,14 @@ fn spawn_account_sync(app: AppHandle) {
 
 // ---- Cenas e automações do app do celular ----
 
+/// Apaga o histórico de quedas de todos os aparelhos.
+#[tauri::command]
+fn clear_drop_history(state: State<'_, AppState>) -> Result<(), String> {
+    let hub = state.hub.as_ref().ok_or("o app não conseguiu iniciar")?;
+    hub.clear_drop_history()
+        .map_err(|e| format!("não consegui limpar o histórico: {e}"))
+}
+
 #[derive(Serialize)]
 struct ScenesView {
     /// "dev" (conta de desenvolvedor: cenas e automações) ou "qr" (só cenas).
@@ -788,7 +796,7 @@ struct DeviceView {
     reconnecting: bool,
     /// Por que não há conexão agora.
     failure: Option<String>,
-    /// Quedas desde que o app abriu.
+    /// Quedas desde que o app abriu ou o histórico foi limpo.
     drops: u32,
     /// As últimas quedas, inclusive de antes de o app abrir.
     history: Vec<iotctr_core::DropRecord>,
@@ -1091,6 +1099,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             get_overview,
+            clear_drop_history,
             set_power,
             toggle,
             refresh,

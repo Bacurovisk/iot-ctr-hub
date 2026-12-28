@@ -166,8 +166,8 @@ O login por QR usa o mesmo canal da integração da Tuya para o Home Assistant. 
 
 - O ícone da bandeja fica azul quando algo está ligado. Clique para abrir a janela; com o botão direito, ligue e
   desligue aparelhos ou saia do app.
-- Na engrenagem (⚙): iniciar com o Windows (abre direto na bandeja), mostrar ou esconder os **Detalhes** e procurar
-  atualizações.
+- Na engrenagem (⚙): iniciar com o Windows (abre direto na bandeja), mostrar ou esconder os **Detalhes**, limpar o
+  histórico de quedas e procurar atualizações.
 - O tema claro ou escuro segue o do Windows.
 
 </details>
@@ -179,7 +179,8 @@ O login por QR usa o mesmo canal da integração da Tuya para o Home Assistant. 
 
 O PC precisa estar na mesma rede do aparelho. Fechar o app do celular às vezes ajuda. Em **Detalhes** aparecem as
 últimas quedas, com hora, duração e erro. O histórico completo fica em
-`%APPDATA%\io.github.bacurovisk.iotctrhub\quedas.json`, sem chaves nem senhas.
+`%APPDATA%\io.github.bacurovisk.iotctrhub\quedas.json`, sem chaves nem senhas. Para recomeçar
+do zero, use **Limpar histórico** na engrenagem (⚙).
 
 </details>
 

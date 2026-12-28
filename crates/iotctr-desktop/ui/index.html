@@ -181,6 +181,21 @@
       <label class="inline"><input type="checkbox" id="autostart"> Iniciar com o Windows (abre na bandeja)</label>
       <label class="inline"><input type="checkbox" id="show-details"> Mostrar "Detalhes" nos cartões dos aparelhos</label>
       <fieldset class="stack">
+        <legend>Histórico de quedas</legend>
+        <p class="hint">As quedas de conexão que aparecem em "Detalhes" de cada aparelho.</p>
+        <div class="row" id="drops-ask">
+          <button type="button" id="clear-drops">Limpar histórico</button>
+          <span id="drops-status" class="hint" role="status"></span>
+        </div>
+        <div class="stack" id="drops-confirm" role="group" aria-labelledby="drops-question" hidden>
+          <p id="drops-question">Apagar as quedas de todos os aparelhos? Não dá para desfazer.</p>
+          <div class="row">
+            <button type="button" id="clear-drops-yes" class="danger">Apagar</button>
+            <button type="button" id="clear-drops-no">Cancelar</button>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset class="stack">
         <legend>Atualizações</legend>
         <p class="hint" id="about-version"></p>
         <label class="inline"><input type="checkbox" id="auto-update"> Procurar atualizações ao abrir</label>
